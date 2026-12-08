@@ -14,6 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 FAKE_TEXT = "退款政策 v2 > 三、时限：外卖订单在订单送达后 24 小时内可以申请退款。"
 
@@ -49,3 +50,11 @@ def client(tmp_path_factory):
 
     retriever_module.Retriever.search = fake_search
     return TestClient(server.app)
+
+
+@pytest.fixture(scope="session")
+def clean_rows():
+    """独立参考实现清洗出的明细行，供数值断言对账。"""
+    import caliber_reference as ref
+
+    return ref.clean_rows_from_source()
