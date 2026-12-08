@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import os
 import re
 import sys
@@ -143,6 +144,13 @@ def parse_handbook(path: Path) -> Handbook:
     )
 
 
+def _handbook_signature(hb: Handbook) -> str:
+    """手册元信息 + 正文签名；两份签名不同即视为存在实质文字差异。"""
+    body = "\n".join(line.strip() for line in hb.lines if line.strip())
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+    return "%s|%s|%s" % (hb.doc_id, hb.version or "", digest)
+
+
 # --------------------------------------------------------------------------- #
 # 条款探测：从手册正文读出口径取值；识别不到时返回 None，由调用方回退。
 # --------------------------------------------------------------------------- #
@@ -165,13 +173,15 @@ def _evidence_for(handbook: Handbook, lineno: int) -> Evidence:
 
 def _detect_refund(handbook: Handbook) -> DetectResult:
     # 模式按特异性排序：先命中高优先级模式的行作为依据行。
+    # 注意：“退款金额 = 退款行金额之和的绝对值”只是退款额定义，不代表退款计入净额，
+    # 不能作为 true 信号。
     true_patterns = [
         re.compile(r"销售行金额之和\s*\+\s*退款行金额之和"),
         re.compile(r"退款计入净额"),
-        re.compile(r"退款行金额之和"),
+        re.compile(r"退款计入营业额"),
     ]
     false_patterns = [
-        re.compile(r"退款不计入营业额"),
+        re.compile(r"退款(行)?不计入(营业额|净额)"),
         re.compile(r"退款行[^\n]*清洗阶段直接剔除"),
         re.compile(r"负金额行[^\n]*剔除"),
         re.compile(r"amount\s*小于\s*0\s*的退款行"),
@@ -515,7 +525,7 @@ def render_report(args: argparse.Namespace, old_policy: dict[str, Any],
                   old_hb: Handbook, new_hb: Handbook,
                   impact: Optional[dict[str, Any]],
                   existing_policy: Optional[dict[str, Any]],
-                  var_dir: Path) -> str:
+                  var_dir: Path, missed: bool = False) -> str:
     out: list[str] = []
     line = out.append
 
@@ -533,6 +543,16 @@ def render_report(args: argparse.Namespace, old_policy: dict[str, Any],
     if impact:
         line("临时库：%s" % var_dir)
     line("")
+
+    if missed:
+        line("【告警 · 漏检风险，退出码非 0】")
+        line("  两份手册存在实质文字差异，但条款探测结果为 0 条口径变更；")
+        line("  当前草稿可能没有反映新口径，双跑差值全 0 不代表口径一致。")
+        line("  可能原因：手册句式超出关键词识别范围。处置顺序：")
+        line("    1. 人工核对新旧手册：本次通知涉及的每条条款都应出现在下面的人审摘要里，缺失即漏检；")
+        line("    2. 改用 --old-policy / --new-policy 显式指定两份声明 TOML 再跑；")
+        line("    3. 仍不一致时人工编写声明，不要把本草稿当成已对齐、不得落地。")
+        line("")
 
     caliber_changes = [c for c in changes if c.key not in META_KEYS]
     meta_changes = [c for c in changes if c.key in META_KEYS]
@@ -674,6 +694,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     changes = diff_policies(old_policy, new_policy)
     attach_evidence(changes, old_hb, new_hb)
 
+    # 漏检告警：手册有实质差异，但一条条款都没探测到，且不是双显式 TOML 兜底路线。
+    old_explicit = args.old_policy is not None
+    new_explicit = args.new_policy is not None
+    handbooks_differ = _handbook_signature(old_hb) != _handbook_signature(new_hb)
+    caliber_changes = [c for c in changes if c.key not in META_KEYS]
+    missed = (
+        handbooks_differ
+        and not caliber_changes
+        and not (old_explicit and new_explicit)
+    )
+
     data_dir = _resolve_dir("DATA_DIR", args.data_dir, DEFAULT_DATA_DIR)
     _kb_dir = _resolve_dir("KB_DIR", args.kb_dir, DEFAULT_KB_DIR)
     var_dir = _resolve_dir("VAR_DIR", args.var_dir, DEFAULT_VAR_DIR)
@@ -686,12 +717,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
 
     report = render_report(args, old_policy, new_policy, changes,
-                           old_hb, new_hb, impact, existing_policy, var_dir)
+                           old_hb, new_hb, impact, existing_policy, var_dir,
+                           missed=missed)
     print(report)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(report, encoding="utf-8")
-    return 0
+    return 2 if missed else 0
 
 
 if __name__ == "__main__":
