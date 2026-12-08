@@ -1,0 +1,51 @@
+# 指标口径声明（人写，代码只读这一份文件，不做规则推导）。
+# 本声明对应现行手册 KB-001《指标口径手册 v3》。
+# 只写有分歧的条款；通用规则（编号规范化、qty 解析等）不进本文件。
+
+[meta]
+# 声明自身版本，以及它应当对齐的手册编号与手册版本；
+# 重建哨兵拿这三个字段去知识库里找“现行”口径手册逐项核对。
+version = "v3"
+handbook_doc_id = "KB-001"
+handbook_version = "v3"
+
+[refund]
+# 依据：KB-001「4. 指标定义」——净营业额 = 销售行金额之和 + 退款行金额之和；
+# 退款行金额本身为负，汇总时实际相减，退款行保留在清洗表里。
+# true：退款计入净额（v3）；false：退款行在清洗阶段剔除，不进营业额（v2）。
+refund_in_net = true
+
+[empty_amount]
+# 依据：KB-001「3. 剔除」第 2 条——amount 为空的行直接剔除，不回填。
+# 取值：
+#   drop      空金额行剔除（v3 现行）；
+#   backfill  空金额行按 qty × products 建档价回填后继续参与统计（v2）。
+mode = "drop"
+
+[aov]
+# 依据：KB-001「4. 指标定义」——客单价 = 净营业额 ÷ 有效订单数。
+# 取值：
+#   distinct_valid_orders  分母为销售行中不同 order_id 的个数（v3）；
+#   detail_rows            分母为清洗后剩余的明细行数（v2）。
+denominator = "distinct_valid_orders"
+
+[dedup]
+# 依据：KB-001「3. 剔除」第 6 条与「7. 几个最容易搞错的地方」第 3 条——
+# 订单号、日期、门店、商品、数量、金额、支付方式七个规范化字段完全一致才算重复行；
+# 共用 order_id 但商品/数量/金额/支付方式不同的合法多行订单必须保留。
+key = ["order_id", "date", "store_id", "product_id", "qty", "amount_cents", "payment"]
+
+[[date_formats]]
+# 依据：KB-001「2. 规范化」第 2 条——YYYY-MM-DD，年-月-日。
+pattern = "YYYY-MM-DD"
+order = "ymd"
+
+[[date_formats]]
+# 依据：KB-001「2. 规范化」第 2 条——YYYY/M/D，年-月-日。
+pattern = "YYYY/M/D"
+order = "ymd"
+
+[[date_formats]]
+# 依据：KB-001「2. 规范化」第 2 条——DD-MM-YYYY 为旧 POS 导出，日在前、月在后。
+pattern = "DD-MM-YYYY"
+order = "dmy"
