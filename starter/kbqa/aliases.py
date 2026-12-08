@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
@@ -53,6 +54,20 @@ class AliasTable:
 
     def variants(self, canonical: str) -> list[str]:
         return self.aliases_of.get(canonical, [canonical])
+
+    def _short_upper_aliases(self) -> dict[str, str]:
+        """来源词表里全大写的两字母缩写（SS/AS/ST）。
+
+        返回 {归一化写法: 来源原形}；这类缩写只在原文里以大写整词出现时
+        才放行，英文散文里的小写 `as` / `st` / `ss` 不算，避免撞成门店别名。
+        """
+        out: dict[str, str] = {}
+        for names in self.aliases_of.values():
+            for name in names:
+                compact = name.replace(" ", "")
+                if len(compact) < 3 and name.isascii() and name.isupper():
+                    out[normalise(name)] = name
+        return out
 
     def mentions(self, text: str) -> list[str]:
         """文本里出现了哪些（别名或数据库写法所指的）对象，按出现位置排序。
@@ -119,14 +134,21 @@ class AliasTable:
         用它去撞门店别名 `AS` 会把整封邮件污染掉。
         """
         lowered = normalise(text)
+        raw = unicodedata.normalize("NFKC", text or "")
+        short_upper = self._short_upper_aliases()
         found: list[str] = []
         for alias, canonical in self.canonical_of.items():
             if canonical in found:
                 continue
             if re.fullmatch(r"[a-z0-9 .\-]+", alias):
                 if len(alias.replace(" ", "")) < 3:
-                    continue
-                if not re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(alias), lowered):
+                    # 两字母缩写：仅来源全大写、且原文大写整词出现时才认。
+                    source = short_upper.get(alias)
+                    if source is None:
+                        continue
+                    if not re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(source), raw):
+                        continue
+                elif not re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(alias), lowered):
                     continue
             elif alias not in lowered:
                 continue
