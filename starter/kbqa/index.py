@@ -21,9 +21,32 @@ B = 0.75
 
 
 def content_key(kb_dir: Path) -> str:
-    """缓存键：三个版本号拼起来哈希一下。改了切块或分词，键就变，缓存自动失效。"""
+    """缓存键：版本号 + 知识库目录清单与每个文件内容哈希。
+
+    契约 §5：索引必须能感知知识库的变化。文件增删、内容改动、换 KB_DIR，
+    键都要跟着变，不能命中旧索引。
+    """
     digest = hashlib.sha256()
-    digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+    digest.update(
+        ("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode("utf-8")
+    )
+    digest.update(("kb_dir=%s\n" % kb_dir).encode("utf-8"))
+    if kb_dir.exists():
+        entries = [
+            path
+            for path in sorted(kb_dir.rglob("*"))
+            if path.is_file() and not path.name.startswith(".")
+        ]
+        digest.update(("file_count=%d\n" % len(entries)).encode("utf-8"))
+        for path in entries:
+            rel = path.relative_to(kb_dir).as_posix()
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"|")
+            try:
+                digest.update(hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii"))
+            except OSError:
+                digest.update(b"<unreadable>")
+            digest.update(b"\n")
     return digest.hexdigest()
 
 
@@ -158,7 +181,8 @@ class BM25Index:
 
 def build_index(kb_dir: Path) -> BM25Index:
     documents, warnings = load_knowledge_base(kb_dir)
-    chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+    # 一篇文档可以切成多块，必须全部保留；不能按 doc_id 去重（那会只留最后一段）。
+    chunks = list(chunk_documents(documents))
     docs_meta = {document.doc_id: document.meta() for document in documents}
     aliases = build_alias_table(documents)
     texts = {document.doc_id: document.text for document in documents}
