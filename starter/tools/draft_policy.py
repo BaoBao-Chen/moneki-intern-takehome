@@ -405,6 +405,29 @@ def attach_evidence(changes: list[Change], old_hb: Handbook, new_hb: Handbook) -
         change.evidence_new = new_res.evidence
 
 
+def _toml_source_evidence(path: Optional[Path], dotted_key: str) -> Optional[Evidence]:
+    """显式 TOML 兜底路线：手册探测不到依据时，把条款值溯源到 TOML 文件内对应行。"""
+    if path is None:
+        return None
+    table, _, field = dotted_key.partition(".")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    in_table = False
+    for lineno, text in enumerate(lines, start=1):
+        stripped = text.strip()
+        if stripped.startswith("["):
+            in_table = stripped == "[%s]" % table
+            continue
+        if in_table and re.match(r"^%s\s*=" % re.escape(field), stripped):
+            return Evidence(
+                file=path, lineno=lineno,
+                section="显式 TOML 兜底声明", quote=stripped,
+            )
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # 影响预估（临时库双跑 + 单条款归因）
 # --------------------------------------------------------------------------- #
@@ -693,6 +716,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     changes = diff_policies(old_policy, new_policy)
     attach_evidence(changes, old_hb, new_hb)
+    # 兜底路线（显式 TOML）：手册句式探测不到依据时，回退引用 TOML 文件内
+    # 对应行，保证人审摘要的「依据（新）/对照（旧）」溯源不断环。
+    for change in changes:
+        if change.evidence_new is None:
+            change.evidence_new = _toml_source_evidence(args.new_policy, change.key)
+        if change.evidence_old is None:
+            change.evidence_old = _toml_source_evidence(args.old_policy, change.key)
 
     # 漏检告警：手册有实质差异，但一条条款都没探测到，且不是双显式 TOML 兜底路线。
     old_explicit = args.old_policy is not None
