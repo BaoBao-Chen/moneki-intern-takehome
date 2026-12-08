@@ -18,6 +18,7 @@ from .config import load_settings
 from .index import load_index
 from .loader import Document, load_knowledge_base
 from .policy import Policy, load_policy
+from .policy.fingerprint import body_sha256
 
 _VERSION_RE = re.compile(r"[vV](\d+)")
 
@@ -66,6 +67,21 @@ def check_sentinel(
                 "手册版本不一致：声明要 %s，知识库现行手册 %s 是 %s（%s）"
                 % (policy.handbook_version, doc.doc_id, version, doc.title)
             )
+        # 版本号是两个人写字符串，改正文忘改版本时它拦不住；正文指纹兜底。
+        if policy.handbook_sha256 and doc.doc_id == policy.handbook_doc_id:
+            actual, lines = body_sha256(doc.path)
+            if actual != policy.handbook_sha256:
+                problems.append(
+                    "手册正文指纹不一致：%s 的正文被改过（声明 %s… %d 行，实际 %s… %d 行）；"
+                    "请复核口径后运行 python -m kbqa.policy.fingerprint --write"
+                    % (
+                        doc.doc_id,
+                        policy.handbook_sha256[:16],
+                        policy.handbook_lines,
+                        actual[:16],
+                        lines,
+                    )
+                )
     return problems, current
 
 

@@ -49,3 +49,10 @@ order = "ymd"
 # 依据：KB-001「2. 规范化」第 2 条——DD-MM-YYYY 为旧 POS 导出，日在前、月在后。
 pattern = "DD-MM-YYYY"
 order = "dmy"
+
+[handbook]
+# 手册正文指纹（本文件由 fingerprint --write 生成，勿手改）。
+# 正文按规则归一化后算 sha256；改一个数字指纹必变，只改空白不变。
+path = "handbook/KB-001_指标口径手册_v3.md"
+sha256 = "4c04c7c6f6980d89be234b2a256cafed0d3a6947ce5d0c929037c20a30ab0bb4"
+lines = 77

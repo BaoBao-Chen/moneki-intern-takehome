@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ _EMPTY_AMOUNT_MODES = frozenset({"drop", "backfill"})
 _AOV_DENOMINATORS = frozenset({"distinct_valid_orders", "detail_rows"})
 _DATE_ORDERS = frozenset({"ymd", "dmy"})
 _KNOWN_PATTERNS = frozenset({"YYYY-MM-DD", "YYYY/M/D", "DD-MM-YYYY"})
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 class PolicyError(Exception):
@@ -55,6 +57,10 @@ class Policy:
     aov_denominator: str
     dedup_key: tuple[str, ...]
     date_formats: tuple[DateFormat, ...]
+    #: 手册正文指纹（由 ``python -m kbqa.policy.fingerprint --write`` 生成）。
+    #: 为空表示这份声明还没启用正文指纹，哨兵只比版本号。
+    handbook_sha256: Optional[str] = None
+    handbook_lines: int = 0
 
 
 def default_policy_path() -> Path:
@@ -142,6 +148,22 @@ def load_policy(path: Optional[os.PathLike | str] = None) -> Policy:
                               % (index + 1, order, sorted(_DATE_ORDERS)))
         date_formats.append(DateFormat(pattern=pattern, order=order))
 
+    # [handbook] 可选：只写了正文指纹的声明才做正文核对。
+    handbook_sha256: Optional[str] = None
+    handbook_lines = 0
+    handbook_table = data.get("handbook")
+    if handbook_table is not None:
+        if not isinstance(handbook_table, dict):
+            raise PolicyError("[handbook] 必须是一个表")
+        raw_sha = str(_require(handbook_table, "sha256", "[handbook]")).strip()
+        if not _SHA256_RE.match(raw_sha):
+            raise PolicyError("[handbook].sha256 必须是 64 位十六进制字符串")
+        handbook_sha256 = raw_sha.lower()
+        raw_lines = _require(handbook_table, "lines", "[handbook]")
+        if not isinstance(raw_lines, int) or raw_lines <= 0:
+            raise PolicyError("[handbook].lines 必须是正整数")
+        handbook_lines = raw_lines
+
     return Policy(
         version=version,
         handbook_doc_id=handbook_doc_id,
@@ -151,4 +173,6 @@ def load_policy(path: Optional[os.PathLike | str] = None) -> Policy:
         aov_denominator=denominator,
         dedup_key=dedup_key,
         date_formats=tuple(date_formats),
+        handbook_sha256=handbook_sha256,
+        handbook_lines=handbook_lines,
     )

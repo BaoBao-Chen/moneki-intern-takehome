@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -30,6 +32,9 @@ _PATTERN_REGEX = {
 
 #: KB-001 §2.3：去掉 `¥` 前缀与首尾空白后按数字解析。
 _CURRENCY = str.maketrans("", "", "¥￥ \t　")
+
+#: 清洗逻辑的版本号。清洗规则或库表结构变了就加一，保证旧 clean.db 会失效重建。
+CLEANING_VERSION = "clean-2"
 
 REMOVAL_REASONS = (
     "1_unparseable_date",
@@ -215,6 +220,56 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
+def _policy_signature(policy: Policy) -> str:
+    """把影响清洗结果的口径字段拼成稳定的字符串。"""
+    return repr(
+        (
+            policy.version,
+            policy.refund_in_net,
+            policy.empty_amount,
+            policy.aov_denominator,
+            policy.dedup_key,
+            tuple((item.pattern, item.order) for item in policy.date_formats),
+        )
+    )
+
+
+def data_key(source: Path, policy: Optional[Policy] = None) -> str:
+    """清洗缓存键：清洗版本 + 口径 + 源库内容。
+
+    源库换了、口径换了、清洗逻辑改了，键都会变，启动时据此判断要不要重建 clean.db。
+    """
+    policy = policy or load_policy()
+    digest = hashlib.sha256()
+    digest.update(CLEANING_VERSION.encode("utf-8"))
+    digest.update(b"|")
+    digest.update(_policy_signature(policy).encode("utf-8"))
+    digest.update(b"|")
+    if source.exists():
+        with source.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    else:
+        digest.update(b"<missing>")
+    return digest.hexdigest()
+
+
+def read_data_key(target: Path) -> Optional[str]:
+    """读 clean.db 里记录的清洗缓存键；文件不存在或读不出返回 None。"""
+    if not target.exists():
+        return None
+    connection = None
+    try:
+        connection = sqlite3.connect(target)
+        row = connection.execute("SELECT value FROM meta WHERE key = 'data_key'").fetchone()
+        return row[0] if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def build_clean_db(
     source: Path,
     target: Path,
@@ -245,9 +300,11 @@ def build_clean_db(
         src.close()
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        target.unlink()
-    out = sqlite3.connect(target)
+    # 先写临时文件再原子替换：新库建到一半失败时，旧的 clean.db 还能继续服务。
+    building = target.with_name(target.name + ".building")
+    if building.exists():
+        building.unlink()
+    out = sqlite3.connect(building)
     try:
         out.executescript(_SCHEMA)
         out.executemany("INSERT INTO stores VALUES (?,?,?,?)", stores)
@@ -258,7 +315,14 @@ def build_clean_db(
             (json.dumps(report.as_dict(), ensure_ascii=False),),
         )
         out.execute("INSERT INTO meta VALUES ('source_db', ?)", (source.name,))
+        out.execute("INSERT INTO meta VALUES ('data_key', ?)", (data_key(source, policy),))
         out.commit()
-    finally:
+    except BaseException:
         out.close()
+        if building.exists():
+            building.unlink()
+        raise
+    else:
+        out.close()
+    os.replace(building, target)
     return report

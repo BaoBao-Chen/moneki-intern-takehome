@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from .answerer import Answerer
 from .schemas import Answer
-from .cleaning import build_clean_db
+from .cleaning import build_clean_db, data_key, read_data_key
 from .docfacts import DocFacts
 from .config import Settings, load_settings
 from .entities import Catalog
@@ -38,9 +38,22 @@ class Service:
     # -- 启动与重建 -------------------------------------------------------------
 
     def rebuild(self, only_if_missing: bool = False) -> None:
+        """启动自愈：数据或知识库换了，就地重建，不需要人工再跑一遍命令。
+
+        - clean.db：比对「清洗版本 + 口径 + 源库内容」的指纹，不一致就重建；
+        - 索引：``load_index`` 自己会比对知识库内容键，对不上就重建。
+        """
         settings = self.settings
-        if not only_if_missing or not settings.clean_db.exists():
+        key = data_key(settings.source_db, self.policy)
+        needs_clean = (
+            not only_if_missing
+            or not settings.clean_db.exists()
+            or read_data_key(settings.clean_db) != key
+        )
+        if needs_clean:
             build_clean_db(settings.source_db, settings.clean_db, self.policy)
+        self.data_key = key
+        self.cleaned_on_start = needs_clean and only_if_missing
         self.tools = DataTools(settings.clean_db, self.policy)
         self.index = load_index(settings.kb_dir, settings.index_path, rebuild=not only_if_missing)
         self.retriever = Retriever(self.index, settings.today)
