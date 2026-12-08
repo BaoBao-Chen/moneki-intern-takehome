@@ -160,6 +160,25 @@ class AliasTable:
                 found.append(canonical)
         return found
 
+    def normalize_query(self, text: str) -> str:
+        """把问句里命中的别名整词替换成数据库写法（KB-003 §三.2：先映射回库写法再检索）。
+
+        归一后三种写法是同一串查询词，检索等价性是构造性成立的；
+        这里只做映射替换，不加权、不另造词表。
+        """
+        if not text:
+            return text
+        out = text
+        for alias, canonical in sorted(self.canonical_of.items(), key=lambda kv: -len(kv[0])):
+            if not alias:
+                continue
+            if re.fullmatch(r"[a-z0-9 .\-]+", alias):
+                pattern = r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(alias)
+                out = re.sub(pattern, lambda _: canonical, out, flags=re.I)
+            else:
+                out = out.replace(alias, canonical)
+        return out
+
     def by_store_code(self, code: str) -> str:
         """门店编号 -> 数据库写法。"""
         code = (code or "").strip().upper()

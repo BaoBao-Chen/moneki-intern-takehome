@@ -129,6 +129,23 @@ class Planner:
             plan.refusal = "商品表里没有 %s 这个商品编号。" % unknown_product
             return plan
 
+        # 问句明显在点某个商品，但商品表/别名表都认不出时，不允许落 product_id=None
+        # 把全店营业额当成该商品答出去；按 KB-003 §21 的口气反问澄清。
+        if not plan.store_id and not plan.product_id:
+            hint = self.catalog.unresolved_product(standalone)
+            asks_data = bool(
+                E.find_metric(standalone)
+                or E.has_any(standalone, E.SALES_RANK_WORDS)
+                or E.has_any(standalone, E.BUSINESS_WORDS)
+            )
+            if hint and asks_data:
+                plan.intent, plan.kind = "clarify", "unknown_product"
+                plan.refusal = (
+                    "您说的这个商品我在菜单和别名词典里都没对上号（%s）。"
+                    "例如“牛肉饭”和“照烧鸡饭”不是一回事，请问您具体指哪一个商品？" % hint
+                )
+                return plan
+
         self._fill_measure(plan, spec, inherited)
         if plan.slots.get("needs_month"):
             plan.intent, plan.kind = "clarify", "need_month"
@@ -304,7 +321,11 @@ class Planner:
         text = plan.standalone
         for word in ("现在", "今天", "目前", "当前", "此刻", "的时候"):
             text = text.replace(word, "")
-        plan.slots["clean_question"] = text.strip() or plan.standalone
+        text = text.strip() or plan.standalone
+        # 先按 KB-003 把别名映射回数据库写法，再进检索与挑句；三写法归一后是同一串词。
+        if self.catalog.aliases:
+            text = self.catalog.aliases.normalize_query(text)
+        plan.slots["clean_question"] = text
         parts = [plan.slots["clean_question"]]
         if plan.store_id:
             parts.append("%s %s" % (plan.store_id, self.catalog.store_name(plan.store_id)))

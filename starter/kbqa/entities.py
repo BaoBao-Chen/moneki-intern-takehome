@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .aliases import AliasTable
-from .tokenizer import normalise
+from .tokenizer import normalise, tokenize
 
 #: 指标的说法 -> 指标字段。这是语言词表，不是答案。
 METRIC_WORDS: list[tuple[str, tuple[str, ...]]] = [
@@ -191,6 +191,23 @@ class Catalog:
                     if normalise(product["product_name"]) == normalise(canonical):
                         return product["product_id"], None
         return None, None
+
+    def unresolved_product(self, text: str) -> Optional[str]:
+        """问句像在点一个商品，但商品表与别名表都认不出时，返回命中的商品名片段；否则 None。
+
+        片段全部来自数据库现有商品名（分词后的字串/英文词），不是另造词表；
+        用于拦住“说了个商品却被解析成全店汇总”的错答。
+        """
+        if self.find_product(text)[0]:
+            return None
+        lowered = normalise(text)
+        product_grams: set[str] = set()
+        for product in self.products:
+            product_grams.update(tokenize(product["product_name"]))
+        for gram in sorted(product_grams, key=len, reverse=True):
+            if gram and gram in lowered:
+                return gram
+        return None
 
 
 def find_metric(text: str) -> Optional[str]:

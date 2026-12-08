@@ -255,8 +255,10 @@ class Retriever:
             if chunk.doc_id not in excluded:
                 allowed.add(position)
 
-        scores = self.index.score_terms(self._weights(query), allowed)
-        concepts, expansions = self._concept_scores(query, allowed)
+        # 先按 KB-003 把别名映射回数据库写法，再进打分；三种写法归一后是同一串查询词。
+        normalized = self.index.aliases.normalize_query(query)
+        scores = self.index.score_terms(self._weights(normalized), allowed)
+        concepts, expansions = self._concept_scores(normalized, allowed)
         for position, score in concepts.items():
             scores[position] = scores.get(position, 0.0) + score
         best_of_doc: dict[str, float] = {}

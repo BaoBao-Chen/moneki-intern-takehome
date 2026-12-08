@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 import tempfile
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 KB_DIR = ROOT.parent / "knowledge_base"
+TODAY = date(2026, 9, 1)
 
 #: (期望编号, 数据库写法, 英文/缩写写法, 口语别名；空串表示 KB-003 未登记该写法)
 PRODUCTS = [
@@ -61,6 +63,35 @@ def catalog_tools():
     index = build_index(KB_DIR)
     catalog = Catalog(stores=tools.stores(), products=tools.products(), aliases=index.aliases)
     return catalog, tools
+
+
+@pytest.fixture(scope="module")
+def retriever():
+    import importlib
+
+    from kbqa.index import build_index
+    from kbqa import retriever as retriever_module
+
+    # conftest 会话级 client 会把 Retriever.search 打桩成固定返回；
+    # 等价性断言必须走真实检索，这里 reload 模块取回未打桩的类。
+    importlib.reload(retriever_module)
+    return retriever_module.Retriever(build_index(KB_DIR), TODAY)
+
+
+@pytest.fixture(scope="module")
+def planner(catalog_tools):
+    from kbqa.planner import Planner
+
+    catalog, tools = catalog_tools
+    return Planner(catalog, TODAY, tools.data_period())
+
+
+@pytest.fixture(scope="module")
+def answerer(catalog_tools, retriever):
+    from kbqa.answerer import Answerer
+
+    catalog, tools = catalog_tools
+    return Answerer(tools, retriever, catalog, TODAY, tools.data_period())
 
 
 def _applicable(writings: tuple[str, str, str]) -> list[str]:
@@ -119,7 +150,7 @@ def test_metrics_equal_across_product_writings(catalog_tools):
     catalog, tools = catalog_tools
     period = tools.data_period()
     start, end = period["start"], period["end"]
-    sample = [PRODUCTS[0], PRODUCTS[3], PRODUCTS[9]]
+    sample = [PRODUCTS[0], PRODUCTS[2], PRODUCTS[9]]  # 含第一轮被顶掉的牛肉poke
     for pid, db, en, alias in sample:
         truth = tools.query_metrics(start, end, product_id=pid)
         for writing in _applicable((db, en, alias)):
@@ -132,7 +163,7 @@ def test_metrics_equal_across_store_writings(catalog_tools):
     catalog, tools = catalog_tools
     period = tools.data_period()
     start, end = period["start"], period["end"]
-    sample = [STORES[0], STORES[3]]
+    sample = [STORES[0], STORES[3]]  # 含两字母缩写 SS / AS
     for sid, db, en, alias in sample:
         truth = tools.query_metrics(start, end, store_id=sid)
         for writing in _applicable((db, en, alias)):
@@ -146,3 +177,45 @@ def test_single_space_english_alias_is_one_alias(catalog_tools):
     catalog, _ = catalog_tools
     assert "Miso Ramen" in catalog.aliases.aliases_of["味增拉面"]
     assert catalog.aliases.canonical_of.get("miso ramen") == "味增拉面"
+
+
+def test_doc_top1_same_across_product_writings(retriever):
+    """商品三写法归一后是同一串查询词，检索 top-1 文档必须全等。"""
+    for pid, db, en, alias in PRODUCTS:
+        tops = {}
+        for role, writing in (("db", db), ("en", en), ("alias", alias)):
+            if not writing:
+                continue
+            result = retriever.search("%s 含哪些过敏原" % writing, top_k=5)
+            tops[role] = result.ranked[0].doc_id if result.ranked else None
+        assert len(set(tops.values())) == 1, "%s 文档 top-1 不一致: %s" % (pid, tops)
+
+
+def test_doc_top1_same_across_store_writings(retriever):
+    """门店三写法归一后是同一串查询词，检索 top-1 文档必须全等。"""
+    for sid, db, en, alias in STORES:
+        tops = {}
+        for role, writing in (("db", db), ("en", en), ("alias", alias)):
+            if not writing:
+                continue
+            result = retriever.search("%s 是什么门店，有哪些相关规定" % writing, top_k=5)
+            tops[role] = result.ranked[0].doc_id if result.ranked else None
+        assert len(set(tops.values())) == 1, "%s 文档 top-1 不一致: %s" % (sid, tops)
+
+
+def test_unknown_product_does_not_answer_all_store(planner, answerer):
+    """明显提到商品但认不出时，反问澄清/拒答，不许落 product_id=None 答全店。"""
+    plan = planner.plan("牛肉饭 2026 年 7 月卖了多少份")
+    assert plan.intent in ("clarify", "refusal")
+    assert plan.product_id is None
+    answer = answerer.answer(plan)
+    assert answer.answer_type in ("clarify", "refusal")
+    assert answer.data_evidence == []
+
+
+def test_all_store_question_still_answers(planner, answerer):
+    """纯粹的全店问法不受未识别商品守卫影响，照常按全店取数。"""
+    plan = planner.plan("7 月整体的净营业额是多少")
+    assert plan.product_id is None and plan.store_id is None
+    answer = answerer.answer(plan)
+    assert answer.answer_type == "data"
