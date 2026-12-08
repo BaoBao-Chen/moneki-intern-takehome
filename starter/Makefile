@@ -6,7 +6,7 @@ PY := uv run python
 
 export DATA_DIR KB_DIR VAR_DIR LLM_BASE_URL LLM_API_KEY LLM_MODEL
 
-.PHONY: setup sync rebuild run test clean
+.PHONY: setup sync rebuild run test clean doctor
 
 sync:           ## 按 pyproject + uv.lock 对齐虚拟环境（含 dev 依赖）
 	uv sync
@@ -21,6 +21,9 @@ run:            ## 启动服务，默认 8000 端口
 
 test:           ## 跑测试
 	$(PY) -m pytest tests -q
+
+doctor:         ## 知识库健康检查（只读，不改知识库）
+	$(PY) -m kbqa.doctor
 
 clean:          ## 删掉清洗表
 	$(PY) -c "import shutil; shutil.rmtree('var', ignore_errors=True)"
