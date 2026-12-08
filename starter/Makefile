@@ -1,15 +1,17 @@
 # 经营看板 + 问答服务
 # 换数据或知识库：make rebuild DATA_DIR=/path/data KB_DIR=/path/kb
 
-PY ?= .venv/bin/python
 PORT ?= 8000
+PY := uv run python
+
 export DATA_DIR KB_DIR VAR_DIR LLM_BASE_URL LLM_API_KEY LLM_MODEL
 
-.PHONY: setup rebuild run test clean
+.PHONY: setup sync rebuild run test clean
 
-setup:          ## 建虚拟环境并装依赖
-	uv venv --python 3.12
-	uv pip install --python $(PY) -r requirements.txt
+sync:           ## 按 pyproject + uv.lock 对齐虚拟环境（含 dev 依赖）
+	uv sync
+
+setup: sync     ## 兼容旧用法，make setup 依然是"一键准备好"
 
 rebuild:        ## 从 DATA_DIR 与 KB_DIR 重建清洗表和检索索引
 	$(PY) -m kbqa.rebuild
@@ -21,4 +23,4 @@ test:           ## 跑测试
 	$(PY) -m pytest tests -q
 
 clean:          ## 删掉清洗表
-	rm -rf var
+	$(PY) -c "import shutil; shutil.rmtree('var', ignore_errors=True)"

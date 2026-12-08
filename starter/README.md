@@ -1,12 +1,15 @@
 # 经营看板 + 问答服务
 
 运营内部用的问答服务：一条线查销售数据库，一条线查公司知识库。
-Python 3.12，只用 `fastapi` / `uvicorn` / `httpx`，测试用 `pytest`。
+Python 3.12，依赖 `fastapi` / `uvicorn` / `httpx` / `pydantic`，测试用 `pytest`。
+依赖清单、锁文件和虚拟环境都交给 `uv` 管，见下面「依赖与环境」。
 
 ## 跑起来
 
+只需要 `uv` 和 `make`。Python 3.12 由 uv 按 `.python-version` 准备，不用预先装。
+
 ```bash
-make setup      # uv venv --python 3.12 + 装依赖
+make setup      # uv sync：按 uv.lock 建 .venv 并装依赖（含 pytest）
 make rebuild    # 重建清洗表与检索索引
 make run        # 起服务，默认 http://127.0.0.1:8000
 make test       # 跑测试
@@ -19,6 +22,28 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 ```
 
 `DATA_DIR`、`KB_DIR`、`VAR_DIR` 也可以直接作为环境变量传给 `make run`。
+
+## 依赖与环境
+
+真源是 `pyproject.toml` 和 `uv.lock`；`requirements.txt` 是 `uv export` 出来的产物，别手改。
+
+| 想干什么 | 命令 |
+|---|---|
+| 装运行依赖 | `uv add <包名>` |
+| 装开发依赖 | `uv add --dev <包名>` |
+| 删依赖 | `uv remove <包名>` |
+| 按锁文件对齐环境 | `uv sync`（或 `make setup`） |
+| 跑任意命令 | `uv run python -m kbqa.rebuild` |
+| 只升级某一个包 | `uv lock --upgrade-package <包名>` |
+| 重新导出 requirements | `uv export --format requirements-txt --no-dev > requirements.txt` |
+
+几条约定：
+
+- **Python 版本**：`.python-version` 是 `3.12`，`requires-python` 是 `>=3.12`。要换版本就两处一起改，再 `uv sync`。
+- **这是应用，不是库**：`[tool.uv] package = false`，uv 只装依赖，不把 `kbqa` 装进 `site-packages`。`kbqa/config.py` 是按源码位置推 `../data` 和 `../knowledge_base` 的，装进 site-packages 路径就错位了。
+- **依赖源**：写在 `pyproject.toml` 的 `[[tool.uv.index]]`（当前指向阿里云镜像）。换源改那里，然后 `uv lock`。
+- **别用 `uv pip install`**：它不读也不写 `uv.lock`，装完环境就跟锁文件漂了，`uv sync` 下次又会改回去。
+- **可复现安装 / 交接检查**：`uv lock --check` 确认锁文件和 `pyproject.toml` 一致；`uv sync --frozen --no-dev` 装一个不带测试依赖、且不会顺手改锁的环境。
 
 ## 目录
 
@@ -54,5 +79,7 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 
 配了 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 就走模型，没配就走本地模板回答。
 没有 Key 时服务照常启动，`/api/chat` 不会 500。
+
+这三个变量走环境变量。本地想攒着可以放 `.env`（已在 `.gitignore` 里），但 `make run` 不会自动读它，需要自己导进当前 shell。
 
 交接说明见 `HANDOVER.md`。
