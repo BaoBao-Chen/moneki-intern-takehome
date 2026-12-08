@@ -16,6 +16,7 @@ from .index import load_index
 from .live import LiveEngine
 from .llm import LLMClient, LLMError
 from .planner import Planner
+from .policy import Policy, load_policy
 from .retriever import Retriever
 from .sessions import SessionStore
 from .toolspec import TOOL_NAMES, TOOLS
@@ -29,6 +30,7 @@ _INT_PARAMS = {"top_k", "limit"}
 class Service:
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or load_settings()
+        self.policy: Policy = load_policy()
         self.sessions = SessionStore()
         self.traces = TraceStore()
         self.rebuild(only_if_missing=True)
@@ -38,8 +40,8 @@ class Service:
     def rebuild(self, only_if_missing: bool = False) -> None:
         settings = self.settings
         if not only_if_missing or not settings.clean_db.exists():
-            build_clean_db(settings.source_db, settings.clean_db)
-        self.tools = DataTools(settings.clean_db)
+            build_clean_db(settings.source_db, settings.clean_db, self.policy)
+        self.tools = DataTools(settings.clean_db, self.policy)
         self.index = load_index(settings.kb_dir, settings.index_path, rebuild=not only_if_missing)
         self.retriever = Retriever(self.index, settings.today)
         self.catalog = Catalog(

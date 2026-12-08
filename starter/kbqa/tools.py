@@ -1,15 +1,21 @@
-"""指标查询，全部走清洗表。"""
+"""指标查询，全部走清洗表。
+
+口径（退款是否计入净额、AOV 分母、销量符号、退款金额）由 :mod:`kbqa.policy`
+声明给出；本模块只按声明拼接 SQL，不在查询里写口径断言。
+"""
 
 from __future__ import annotations
 
 import sqlite3
 import threading
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Optional
 
 from .cleaning import open_readonly
+from .policy import Policy, load_policy
 
 METRIC_FIELDS = ("net_revenue", "refund_amount", "orders", "aov", "qty")
 
@@ -20,15 +26,55 @@ def yuan(cents: int) -> float:
 
 
 def round2(value: Decimal) -> float:
-    """四舍五入保留 2 位（KB-001 §4 的客单价口径，不用银行家舍入）。"""
+    """四舍五入保留 2 位（不用银行家舍入）。"""
     return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+@dataclass(frozen=True)
+class MetricExpr:
+    """一组指标 SQL 片段：净额、退款额、订单数（AOV 分母）、销量。"""
+
+    net: str
+    refund: str
+    orders: str
+    qty: str
+
+
+def metric_expressions(policy: Policy, alias: str = "") -> MetricExpr:
+    """按声明口径构造汇总片段。alias 用于多表连接时给列加表别名。"""
+
+    def col(name: str) -> str:
+        return "%s.%s" % (alias, name) if alias else name
+
+    refund_flag = col("is_refund")
+    amount = col("amount_cents")
+    qty_col = col("qty")
+    order_col = col("order_id")
+
+    if policy.refund_in_net:
+        net = "COALESCE(SUM(%s), 0)" % amount
+        refund = "COALESCE(SUM(CASE WHEN %s = 1 THEN -%s ELSE 0 END), 0)" % (refund_flag, amount)
+        qty = "COALESCE(SUM(CASE WHEN %s = 0 THEN %s ELSE -%s END), 0)" % (
+            refund_flag, qty_col, qty_col)
+    else:
+        net = "COALESCE(SUM(CASE WHEN %s = 0 THEN %s ELSE 0 END), 0)" % (refund_flag, amount)
+        refund = "0"
+        qty = "COALESCE(SUM(CASE WHEN %s = 0 THEN %s ELSE 0 END), 0)" % (refund_flag, qty_col)
+
+    if policy.aov_denominator == "distinct_valid_orders":
+        orders = "COUNT(DISTINCT CASE WHEN %s = 0 THEN %s END)" % (refund_flag, order_col)
+    else:
+        orders = "COUNT(*)"
+
+    return MetricExpr(net=net, refund=refund, orders=orders, qty=qty)
 
 
 class DataTools:
     """清洗表之上的一组只读工具。"""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, policy: Optional[Policy] = None) -> None:
         self.db_path = db_path
+        self.policy = policy or load_policy()
         # SQLite 连接绑定线程，而 FastAPI 的同步接口跑在线程池里，
         # 所以每个线程各持一条只读连接。
         self._local = threading.local()
@@ -85,24 +131,15 @@ class DataTools:
     # -- 指标 -------------------------------------------------------------------
 
     def query_metrics(self, start: str, end: str, store_id=None, product_id=None) -> dict:
-        """营业额、退款、订单数、客单价、销量（KB-001 v3 §4 口径）。
-
-        - 净营业额 = 销售行金额之和 + 退款行金额之和（退款为负，实际相减）；
-        - 退款金额 = 退款行金额之和的绝对值；
-        - 有效订单数 = 销售行中不同 order_id 的个数（退款行不单独计单）；
-        - 客单价 = 净营业额 ÷ 有效订单数；
-        - 销量 = 销售行 qty 之和 − 退款行 qty 之和。
-        """
+        """营业额、退款、订单数、客单价、销量。汇总片段全部来自声明口径。"""
         where, params = self._where(start, end, store_id, product_id)
+        expr = metric_expressions(self.policy)
         row = self.conn.execute(
             """
-            SELECT COALESCE(SUM(amount_cents), 0),
-                   COALESCE(SUM(CASE WHEN is_refund = 1 THEN -amount_cents ELSE 0 END), 0),
-                   COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END),
-                   COALESCE(SUM(CASE WHEN is_refund = 0 THEN qty ELSE -qty END), 0)
+            SELECT %s, %s, %s, %s
             FROM sales_clean WHERE %s
             """
-            % where,
+            % (expr.net, expr.refund, expr.orders, expr.qty, where),
             params,
         ).fetchone()
         net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
@@ -122,14 +159,13 @@ class DataTools:
     def daily_metrics(self, start: str, end: str, store_id=None, product_id=None) -> dict:
         """区间内每一天都要有一条记录，没有营业额的日期也要出现。"""
         where, params = self._where(start, end, store_id, product_id)
+        expr = metric_expressions(self.policy)
         rows = self.conn.execute(
             """
-            SELECT date,
-                   COALESCE(SUM(amount_cents), 0),
-                   COUNT(DISTINCT CASE WHEN is_refund=0 THEN order_id END)
+            SELECT date, %s, %s
             FROM sales_clean WHERE %s GROUP BY date
             """
-            % where,
+            % (expr.net, expr.orders, where),
             params,
         ).fetchall()
         found = {r[0]: (int(r[1]), int(r[2])) for r in rows}
@@ -153,15 +189,13 @@ class DataTools:
     def payment_mix(self, start: str, end: str, store_id=None) -> dict:
         """各支付方式的订单数、金额与占比。"""
         where, params = self._where(start, end, store_id)
+        expr = metric_expressions(self.policy)
         rows = self.conn.execute(
             """
-            SELECT payment,
-                   COUNT(DISTINCT CASE WHEN is_refund=0 THEN order_id END),
-                   COALESCE(SUM(amount_cents), 0),
-                   COALESCE(SUM(CASE WHEN is_refund=0 THEN qty ELSE -qty END), 0)
+            SELECT payment, %s, %s, %s
             FROM sales_clean WHERE %s GROUP BY payment
             """
-            % where,
+            % (expr.orders, expr.net, expr.qty, where),
             params,
         ).fetchall()
         total = self.query_metrics(start, end, store_id)
@@ -187,16 +221,15 @@ class DataTools:
 
     def top_products(self, start: str, end: str, store_id=None, limit: int = 10) -> dict:
         where, params = self._where(start, end, store_id)
+        expr = metric_expressions(self.policy, alias="s")
         rows = self.conn.execute(
             """
             SELECT s.product_id, p.product_name, p.product_category,
-                   COALESCE(SUM(s.amount_cents), 0),
-                   COUNT(DISTINCT CASE WHEN s.is_refund=0 THEN s.order_id END),
-                   COALESCE(SUM(CASE WHEN s.is_refund=0 THEN s.qty ELSE -s.qty END), 0)
+                   %s, %s, %s
             FROM sales_clean s LEFT JOIN products p ON p.product_id = s.product_id
             WHERE %s GROUP BY s.product_id ORDER BY 4 DESC
             """
-            % where,
+            % (expr.net, expr.orders, expr.qty, where),
             params,
         ).fetchall()
         items = [
