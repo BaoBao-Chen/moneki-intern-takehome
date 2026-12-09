@@ -164,6 +164,13 @@
     .type-error { color: #9b2c2c; background: #fbe7e7; }
 
     .trace-id { color: #9a9f97; font-size: 10px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .chip {
+      font-size: 10px; line-height: 1; padding: 4px 7px; border-radius: 999px;
+      background: #eef1ec; color: #59635a; border: 1px solid #dfe5dd; white-space: nowrap;
+    }
+    .chip.ok { background: #e8f5ec; color: #2f7a45; border-color: #cfe8d8; }
+    .chip.warn { background: #fdf3e3; color: #9a6a10; border-color: #f0dcb4; }
+    .chip.ghost { background: #f4f4f2; color: #8a8f88; border-style: dashed; }
 
     .answer { font-size: 14px; line-height: 1.78; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -483,12 +490,31 @@
       scrollBottom();
     }
 
-    function addAssistant(payload) {
+    function routeLabel(path) {
+      return ({
+        fast_data: "取数",
+        fast_doc: "文档",
+        fast_hybrid: "数字+规定",
+        fast_refusal: "拒答",
+        fast_clarify: "澄清"
+      })[path] || "";
+    }
+
+    function botHtml(payload, opts) {
       const type = payload.answer_type || "error";
       const citations = Array.isArray(payload.citations) ? payload.citations : [];
       const evidence = Array.isArray(payload.data_evidence) ? payload.data_evidence : [];
-      const row = document.createElement("div");
-      row.className = "msg bot";
+      const route = payload.route || {};
+      const partial = !!(opts && opts.partial);
+
+      const chips = [
+        route.path ? `<span class="chip">${escapeHtml(routeLabel(route.path) || route.path)}</span>` : "",
+        partial ? `<span class="chip ghost">事实层已出，解释生成中…</span>` : `<span class="chip ok">已核实</span>`,
+        payload.degraded
+          ? `<span class="chip warn">已降级：${escapeHtml(payload.degrade_reason || "数字以数据卡为准")}</span>`
+          : "",
+        payload.explanation && !partial ? `<span class="chip">AI 解释</span>` : ""
+      ].join("");
 
       const citationHtml = citations.length ? `
         <details class="cites">
@@ -525,11 +551,12 @@
            </div>`
         : "";
 
-      row.innerHTML = `
+      return `
         <div class="avatar">M</div>
         <div class="bubble">
           <div class="msg-head">
             <span class="badge ${typeClass(type)}">${TYPE_LABEL[type] || "未知"}</span>
+            ${chips}
             <span class="trace-id">${escapeHtml(payload.trace_id || "")}</span>
           </div>
           <div class="answer">${formatAnswer(payload.answer || "（空回答）")}</div>
@@ -538,7 +565,20 @@
           <div class="msg-foot">${traceHtml}${feedbackHtml}</div>
           ${feedbackPanel}
         </div>`;
+    }
+
+    function addAssistant(payload, opts) {
+      const row = document.createElement("div");
+      row.className = "msg bot";
+      row.innerHTML = botHtml(payload, opts);
       chat.appendChild(row);
+      scrollBottom();
+      return row;
+    }
+
+    function updateAssistant(row, payload) {
+      if (!row) return;
+      row.innerHTML = botHtml(payload);
       scrollBottom();
     }
 
@@ -632,23 +672,41 @@
       resizeInput();
 
       try {
-        const response = await fetch("/api/chat", {
+        const response = await fetch("/api/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ session_id: sessionId, question })
         });
-        let payload;
-        try {
-          payload = await response.json();
-        } catch {
-          throw new Error("服务返回的不是 JSON（HTTP " + response.status + "）");
+        if (!response.ok || !response.body) {
+          throw new Error("HTTP " + response.status);
         }
-        if (!response.ok) {
-          throw new Error(payload.error || ("HTTP " + response.status));
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let row = null;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let cut;
+          while ((cut = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 2);
+            const eventLine = frame.split("\n").find((line) => line.startsWith("event: "));
+            const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
+            if (!dataLine) continue;
+            const payload = JSON.parse(dataLine.slice(6));
+            const name = eventLine ? eventLine.slice(7).trim() : "final";
+            if (name === "fast") {
+              row = addAssistant(payload, { partial: true });
+            } else if (name === "final") {
+              if (row) updateAssistant(row, payload);
+              else row = addAssistant(payload);
+            }
+          }
         }
-        addAssistant(payload);
       } catch (error) {
-        addError("请求失败：" + (error && error.message ? error.message : "未知错误") + "。请确认服务仍在 127.0.0.1:8000 运行。");
+        addError("请求失败：" + (error && error.message ? error.message : "未知错误") + "。请确认服务仍在运行。");
       } finally {
         busy = false;
         sendButton.disabled = false;

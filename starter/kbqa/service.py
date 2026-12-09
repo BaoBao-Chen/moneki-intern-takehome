@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -16,11 +17,13 @@ from .entities import Catalog
 from .feedback import FeedbackStore
 from .growth import GrowthMatcher
 from .index import load_index
+from .layered import ExplanationLayer
 from .live import LiveEngine
 from .llm import LLMClient, LLMError
 from .planner import Planner
 from .policy import Policy, load_policy
 from .retriever import Retriever
+from .route import route
 from .sessions import SessionStore
 from .toolspec import TOOL_NAMES, TOOLS
 from .tools import DataTools
@@ -87,6 +90,8 @@ class Service:
         return {
             "status": "ok",
             "llm_mode": self.settings.llm_mode,
+            "engine_mode": self.settings.engine_mode,
+            "review_llm": self.settings.review_live,
             "kb_docs": len(self.index.docs_meta),
             "kb_chunks": len(self.index.chunks),
             "valid_sales_rows": self.tools.valid_sales_rows(),
@@ -151,11 +156,11 @@ class Service:
 
     # -- 问答 -------------------------------------------------------------------
 
-    def review_answer(self, question: str) -> dict:
+    def review_answer(self, question: str, original: str = "") -> dict:
         """审核台专用：独立规划、查数、检索，不经过成长库和 /api/chat。
 
-        这是审核建议的“证据引擎”，不是线上回答路径。它只返回一次回答和完整
-        trace，由审核台展示给人工判断，不写 session，也不写成长库。
+        事实层永远先算（毫秒级、可核对）；模型层只是把事实讲成候选回答。
+        模型层开关只看 `REVIEW_LLM_*`（缺省回落 `LLM_*`），与主服务 mock/live 无关。
         """
         trace = Trace(
             trace_id="review-" + uuid.uuid4().hex[:12],
@@ -164,7 +169,58 @@ class Service:
         )
         plan = self.planner.plan(question or "", [])
         trace.step("review_plan", plan.as_trace())
-        answer = self.answerer.answer(plan, trace)
+        fast = self.answerer.answer(plan, trace)
+        trace.step(
+            "review_evidence",
+            {
+                "answer_type": fast.answer_type,
+                "evidence": len(fast.data_evidence),
+                "citations": len(fast.citations),
+            },
+        )
+
+        mode = "deterministic"
+        differences: list[str] = []
+        uncertainties: list[str] = []
+        notes = list(fast.notes)
+        answer = fast
+        if self.settings.review_live and plan.intent not in ("refusal", "clarify"):
+            mode = "llm"
+            client = LLMClient(
+                self.settings.review_base_url,
+                self.settings.review_api_key,
+                self.settings.review_model,
+                timeout=self.settings.review_llm_timeout,
+            )
+            try:
+                from .review_llm import ReviewLLM  # 审核台的模型层，按需加载
+
+                result = ReviewLLM(client, timeout=min(60.0, self.settings.review_llm_timeout)).compose(
+                    question or "", plan, fast, trace, original
+                )
+            except ImportError as exc:
+                result = {"ok": False, "reason": "审核模型层未安装：%s" % exc}
+                trace.error("review_llm", exc)
+            except LLMError as exc:
+                result = {"ok": False, "reason": "%s: %s" % (exc.kind, exc.detail)}
+                trace.error("review_llm", exc)
+            if result.get("ok"):
+                differences = result.get("differences") or []
+                uncertainties = result.get("uncertainties") or []
+                answer = Answer(
+                    answer=result["answer"],
+                    answer_type=fast.answer_type,
+                    citations=fast.citations,
+                    data_evidence=fast.data_evidence,
+                    notes=notes,
+                )
+            else:
+                mode = "deterministic"
+                notes.append("模型建议未采用：%s；已退回事实层候选" % result.get("reason"))
+                trace.step("review_llm_fallback", {"reason": result.get("reason")})
+        elif self.settings.review_live:
+            notes.append("拒答/澄清类问题不调用模型建议，直接给事实层候选。")
+
         trace.step(
             "review_answer",
             {
@@ -172,7 +228,8 @@ class Service:
                 "answer_type": answer.answer_type,
                 "citations": answer.citations,
                 "data_evidence": answer.data_evidence,
-                "notes": answer.notes,
+                "notes": notes,
+                "mode": mode,
             },
         )
         return {
@@ -180,7 +237,10 @@ class Service:
             "answer_type": answer.answer_type,
             "citations": answer.citations,
             "data_evidence": answer.data_evidence,
-            "notes": answer.notes,
+            "notes": notes,
+            "mode": mode,
+            "differences": differences,
+            "uncertainties": uncertainties,
             "plan": plan.as_trace(),
             "trace": trace.as_dict(),
         }
@@ -192,13 +252,7 @@ class Service:
             session_id=session_id,
         )
         answer = self._answer(trace, session_id, question or "")
-        payload = {
-            "answer": answer.answer,
-            "answer_type": answer.answer_type,
-            "citations": answer.citations,
-            "data_evidence": answer.data_evidence,
-            "trace_id": trace.trace_id,
-        }
+        payload = self._payload(answer, trace)
         trace.step(
             "response",
             {
@@ -212,6 +266,88 @@ class Service:
         self.traces.save(trace)
         return payload
 
+    def chat_stream(self, session_id: Optional[str], question: str):
+        """渐进式作答：先给毫秒级事实卡，再给解释层/模型答案。
+
+        事件顺序固定为 `fast` →（可选）`final`，两边都带同一份 trace_id，
+        UI 可以先渲染数字，再补解释，不用盯着空白等模型。
+        """
+        trace = Trace(
+            trace_id=self.traces.new_id(self.settings.today.isoformat()),
+            question=question or "",
+            session_id=session_id,
+        )
+        question = question or ""
+        if not question.strip():
+            answer = Answer(answer="没有收到问题内容，请再说一次。", answer_type="clarify")
+            trace.step("response", {"answer": answer.answer, "answer_type": answer.answer_type})
+            self.traces.save(trace)
+            yield _event("final", self._payload(answer, trace))
+            return
+        try:
+            history = self.sessions.history(session_id)
+            started = time.perf_counter()
+            plan = self.planner.plan(question, history)
+            trace.step("plan", plan.as_trace(), started=started)
+            decision = route(plan)
+            plan.slots["route"] = decision.as_trace()
+            trace.step("route", decision.as_trace())
+            matched = self.growth.match(plan)
+            if matched is not None:
+                trace.step("growth_hit", matched.trace)
+                fast = matched.answer
+            else:
+                fast = self._fast_answer(plan, trace)
+            fast.route = decision.as_trace()
+            yield _event("fast", self._payload(fast, trace, partial=True))
+
+            if matched is not None:
+                final = fast
+            else:
+                final = self._upgrade(plan, trace, history, fast, decision)
+            final.route = decision.as_trace()
+            self.sessions.append(
+                session_id,
+                {
+                    "question": question,
+                    "standalone": plan.standalone,
+                    "slots": plan.slots,
+                    "answer": final.answer,
+                    "answer_type": final.answer_type,
+                },
+            )
+            trace.step(
+                "response",
+                {"answer": final.answer, "answer_type": final.answer_type, "notes": final.notes},
+            )
+            self.traces.save(trace)
+            yield _event("final", self._payload(final, trace))
+        except Exception as exc:  # noqa: BLE001 - 契约要求永不 500
+            trace.error("chat_stream", exc)
+            answer = Answer(
+                answer="这次回答失败了：%s。已经把完整错误记录在 trace 里，可以用 trace_id 查。"
+                % type(exc).__name__,
+                answer_type="refusal",
+            )
+            self.traces.save(trace)
+            yield _event("final", self._payload(answer, trace))
+
+    def _payload(self, answer: Answer, trace: Trace, partial: bool = False) -> dict:
+        payload = {
+            "answer": answer.answer,
+            "answer_type": answer.answer_type,
+            "citations": answer.citations,
+            "data_evidence": answer.data_evidence,
+            "trace_id": trace.trace_id,
+            # 下面这些是透明度字段：不改变契约的五个必需字段，只让“降级/解释层/路由”看得见
+            "route": answer.route or {},
+            "degraded": bool(answer.degraded),
+            "degrade_reason": answer.degrade_reason,
+            "explanation": answer.explanation,
+            "partial": partial,
+        }
+        return payload
+
     def _answer(self, trace: Trace, session_id: Optional[str], question: str) -> Answer:
         try:
             if not question.strip():
@@ -220,12 +356,18 @@ class Service:
             started = time.perf_counter()
             plan = self.planner.plan(question, history)
             trace.step("plan", plan.as_trace(), started=started)
+            # 确定性路由：先定路径，再决定要不要模型
+            decision = route(plan)
+            plan.slots["route"] = decision.as_trace()
+            trace.step("route", decision.as_trace())
             matched = self.growth.match(plan)
             if matched is not None:
                 trace.step("growth_hit", matched.trace)
                 answer = matched.answer
             else:
-                answer = self._run_engine(plan, trace, history)
+                fast = self._fast_answer(plan, trace)
+                answer = self._upgrade(plan, trace, history, fast, decision)
+            answer.route = decision.as_trace()
             self.sessions.append(
                 session_id,
                 {
@@ -245,17 +387,65 @@ class Service:
                 answer_type="refusal",
             )
 
-    def _run_engine(self, plan, trace: Trace, history: list[dict]) -> Answer:
-        if not self.settings.live or plan.intent == "refusal":
-            started = time.perf_counter()
-            answer = self.answerer.answer(plan, trace)
-            trace.step("answer_mock", {"answer_type": answer.answer_type}, started=started)
-            return answer
+    # -- 三档引擎 ---------------------------------------------------------------
+
+    def _fast_answer(self, plan, trace: Trace) -> Answer:
+        """快路径：事实层，毫秒级，拒答/澄清也在这里收口。"""
+        started = time.perf_counter()
+        answer = self.answerer.answer(plan, trace)
+        trace.step(
+            "answer_fast",
+            {"answer_type": answer.answer_type, "evidence": len(answer.data_evidence), "citations": len(answer.citations)},
+            started=started,
+        )
+        return answer
+
+    def _upgrade(self, plan, trace: Trace, history: list[dict], fast: Answer, decision=None) -> Answer:
+        """在事实层之上加解释层（layered）或整段模型答案（live）。
+
+        路由已经能确定「指标/时间/门店都落全了」的句子，只需要解释层；
+        live（模型自己调工具）只留给低置信、需要它自己找证据的句子——
+        否则一次工具循环就能把单题拖过 10 秒，而收益只是把同一批数字重讲一遍。
+        """
+        mode = self.settings.engine_mode
+        if mode == "mock":
+            # 显式配 ANSWER_MODE=mock 是有意的基线；没配 Key 才自动落到 mock，这种情况必须告知
+            if not (self.settings.answer_mode or "").strip():
+                fast.degraded = True
+                fast.degrade_reason = "没有配置模型 Key（LLM_*），已直接返回事实卡"
+                fast.notes.append(fast.degrade_reason)
+            return fast
+        if plan.intent in ("refusal", "clarify"):
+            return fast
+        if decision is not None and not decision.explain:
+            return fast
         client = LLMClient(
             self.settings.llm_base_url,
             self.settings.llm_api_key,
             self.settings.llm_model,
             timeout=self.settings.llm_timeout,
+        )
+        started = time.perf_counter()
+        simple = decision is None or not decision.low_confidence
+        if mode == "layered" or simple:
+            trace.step(
+                "upgrade_engine",
+                {"engine": "layered", "reason": "路由置信足够，只需要解释层" if mode != "layered" else "layered 模式"},
+            )
+            layer = ExplanationLayer(
+                client,
+                self.answerer,
+                self.settings.today.isoformat(),
+                self.data_period,
+                budget=min(60.0, self.settings.chat_budget),
+                deadline=self.settings.answer_deadline,
+            )
+            answer = layer.explain(plan, fast, trace, history)
+            trace.step("answer_layered", {"answer_type": answer.answer_type}, started=started)
+            return answer
+        trace.step(
+            "upgrade_engine",
+            {"engine": "live", "reason": "路由低置信，交给模型自己取数/检索", "confidence": decision.confidence},
         )
         engine = LiveEngine(
             client,
@@ -263,9 +453,9 @@ class Service:
             self.run_tool,
             self.settings.today.isoformat(),
             self.data_period,
-            budget=self.settings.chat_budget,
+            # 硬时限：live 也不许把单题拖过 10 秒
+            budget=max(1.0, min(self.settings.chat_budget, self.settings.answer_deadline)),
         )
-        started = time.perf_counter()
         try:
             answer = engine.answer(plan, trace, history)
             trace.step("answer_live", {"answer_type": answer.answer_type}, started=started)
@@ -273,17 +463,21 @@ class Service:
         except LLMError as exc:
             trace.error("llm", exc)
             trace.step("answer_live_failed", {"kind": exc.kind, "detail": exc.detail}, started=started)
-            return Answer(
-                answer="模型服务这次没有正常返回（%s），为了不给出没有依据的数字，这个问题先不回答。"
-                "可以稍后重试；失败的真实原因记在 trace 里。" % _reason_cn(exc),
-                answer_type="refusal",
-                notes=["live 模式失败：%s" % exc.detail],
-            )
+            # 不再把整题变成拒答：退回已经算好的事实层答案，并显式标注降级原因
+            fast.degraded = True
+            fast.degrade_reason = "模型层失败（%s），已回退事实层答案" % _reason_cn(exc)
+            fast.notes.append("live 模式失败：%s" % exc.detail)
+            return fast
 
     # -- trace ------------------------------------------------------------------
 
     def get_trace(self, trace_id: str) -> Optional[dict]:
         return self.traces.get(trace_id)
+
+
+def _event(name: str, payload: dict) -> str:
+    """SSE 帧：`event: fast` + 一行 JSON。"""
+    return "event: %s\ndata: %s\n\n" % (name, json.dumps(payload, ensure_ascii=False))
 
 
 def _reason_cn(exc: LLMError) -> str:

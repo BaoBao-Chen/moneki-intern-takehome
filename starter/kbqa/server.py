@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .service import Service
@@ -108,6 +108,21 @@ def retrieve(request: RetrieveRequest) -> dict:
 def chat(request: ChatRequest) -> dict:
     session_id = _as_text(request.session_id) or None
     return service().chat(session_id, _as_text(request.question))
+
+
+@app.post("/api/chat/stream")
+def chat_stream(request: ChatRequest):
+    """渐进式作答：先 `event: fast`（毫秒级事实卡），再 `event: final`（解释层）。
+
+    老的 `/api/chat` 原样保留，响应仍是那五个字段加三个透明度字段。
+    """
+    session_id = _as_text(request.session_id) or None
+    question = _as_text(request.question)
+    return StreamingResponse(
+        service().chat_stream(session_id, question),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/feedback")
