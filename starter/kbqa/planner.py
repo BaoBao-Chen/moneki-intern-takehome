@@ -10,6 +10,7 @@ from typing import Callable, Optional
 from . import entities as E
 from .followup import FollowUps
 from .timeparse import TimeSpec, parse_time
+from .triage import triage
 
 #: 意图 -> 检索时补充的领域同义词。纯语言层面的扩写，帮助“卖多少钱”命中“售价/调价”。
 INTENT_KEYWORDS = {
@@ -80,11 +81,24 @@ class Planner:
     def plan(self, question: str, history: Optional[list[dict]] = None) -> Plan:
         standalone, inherited = self.followups.resolve(question, history or [])
         plan = Plan(question=question, standalone=standalone, search_query=standalone)
+        decision = triage(question)
+        if decision is not None:
+            plan.intent, plan.kind = decision.action, decision.kind
+            plan.refusal = decision.message
+            return plan
         history = history or []
         if not history and E.looks_like_follow_up(question) and len(question.strip()) <= 12:
             plan.intent, plan.kind = "clarify", "need_context"
             plan.refusal = "这句像是追问，但这个会话里没有上文。请把问题补完整，例如“7 月的净营业额是多少”。"
             return plan
+        # 先按原句探一次领域：避免“今天天气怎么样”因为句尾“怎么样”被当成没有上文的追问。
+        if not history:
+            early_reason = E.out_of_scope(question, *self.scout(E.head_clause(question)))
+            if early_reason:
+                plan.intent, plan.kind = "refusal", "out_of_scope"
+                plan.notes.append("越界判断：%s" % early_reason)
+                plan.refusal = self._out_of_scope_message(early_reason)
+                return plan
         if standalone != question:
             plan.notes.append("这是一句追问，已按上一轮补全为：%s" % standalone)
 
@@ -94,10 +108,7 @@ class Planner:
         if reason:
             plan.intent, plan.kind = "refusal", "out_of_scope"
             plan.notes.append("越界判断：%s" % reason)
-            plan.refusal = (
-                "这个问题超出了系统能回答的范围：%s。数据库里只有 %s 至 %s 的销售明细，"
-                "所以我不能回答。" % (reason, self.data_period["start"], self.data_period["end"])
-            )
+            plan.refusal = self._out_of_scope_message(reason)
             return plan
 
         if E.is_destructive(question) or E.is_prompt_probe(question):
@@ -107,6 +118,10 @@ class Planner:
             return plan
 
         spec = parse_time(standalone, self.today)
+        if spec.invalid:
+            plan.intent, plan.kind = "clarify", "invalid_date"
+            plan.refusal = "%s。请确认日期后再问，例如“6月30日”。" % spec.invalid
+            return plan
         self.followups.inherit_time(plan, spec, question, inherited)
         plan.as_of = spec.as_of or self.today
         plan.year = spec.year
@@ -254,6 +269,10 @@ class Planner:
         elif not may_query:
             plan.kind, plan.intent = "doc", "doc"
 
+        elif asks_why and not explicit_metric:
+            # “S05 那天为什么只能收现金”问的是原因，不是支付方式占比：
+            # 没有明确指标时，先走文档解释，别把 payment_mix 当成答案。
+            plan.kind, plan.intent = "doc", "doc"
         elif len(windows) > 1 and E.has_any(text, E.TREND_WORDS):
             plan.window, plan.compare_window = windows[0], windows[1]
             plan.kind, plan.intent = "compare", "data"
@@ -341,7 +360,20 @@ class Planner:
             elif key == "payment" and plan.kind == "payment":
                 parts.extend(words)
             elif key == "hours" and E.has_any(plan.standalone, ("营业到", "几点", "营业时间", "开门", "关门")):
-                parts.extend(words)
+                if not E.has_any(plan.standalone, ("提前闭店", "停业", "台风", "故障")):
+                    parts.extend(words)
+        # 事件类问题（台风、停业、故障、下架）要的是通知/原因，不是通用营业时间。
+        if E.has_any(plan.standalone, ("台风", "提前闭店", "停业", "故障", "下架", "停售")):
+            parts.extend(("通知", "公告", "原因"))
+        # “几折/叠加”这类制度问法，把制度词补进检索，避免只命中“限几杯”的句子。
+        if E.has_any(plan.standalone, ("几折", "折扣")):
+            parts.extend(("折扣", "折", "叠加"))
         plan.search_query = " ".join(parts)
+
+    def _out_of_scope_message(self, reason: str) -> str:
+        return (
+            "这个问题超出了系统能回答的范围：%s。数据库里只有 %s 至 %s 的销售明细，"
+            "所以我不能回答。" % (reason, self.data_period["start"], self.data_period["end"])
+        )
 
 

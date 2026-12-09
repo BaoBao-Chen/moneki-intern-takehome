@@ -93,6 +93,10 @@ class DocFacts:
         只写了“决定停售”的算半分——两种都是答案，但前者更是答案。
         """
         satisfied = 0.0
+        if unit.kind == "heading":
+            # 标题可以帮检索，但很少是答案本身：“POS 终端故障报告”回答了“是哪份报告”，
+            # 没有回答“为什么只能收现金”。内容焦点一律交给正文句。
+            return 0.0
         for kind in kinds:
             if kind == "entity":
                 if self.index.aliases.strict_mentions(unit.text):

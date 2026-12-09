@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .service import Service
@@ -57,6 +58,11 @@ def _bad_date(*values: str) -> Optional[JSONResponse]:
                 content={"error": "日期格式必须是 YYYY-MM-DD，收到 %r" % value},
             )
     return None
+
+
+@app.get("/ui", include_in_schema=False)
+def ui():
+    return FileResponse(Path(__file__).resolve().parent.parent / "ui.html")
 
 
 @app.get("/api/health")

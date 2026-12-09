@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date
 from typing import Optional
 
 from . import render
 from .docfacts import DocFacts, carries
-from .entities import Catalog, expected_value_kind, focus_kinds
+from .entities import Catalog, expected_value_kind, focus_kinds, has_any, WHY_WORDS
 from .hybrid import HybridAnswers
 from .planner import Plan
 from .retriever import Retriever, SearchResult
@@ -72,7 +73,23 @@ class Answerer(HybridAnswers):
         candidates = self._candidates(plan, result, require_value=True)
         if not candidates:
             candidates = self._candidates(plan, result, require_value=False)
-        candidates.sort(key=lambda item: (round(item["score"], 2), item["effective_from"]), reverse=True)
+        # 问“几点/提前闭店”时，带钟点的句子优先；否则容易被“恢复正常营业”
+        # 这类同样含时间、但不是所问时点的句子顶掉。
+        wants_clock = bool(re.search(r"(几点|什么时候|提前闭店|营业到|开门|关门)", plan.standalone))
+        candidates.sort(
+            key=lambda item: (
+                2
+                if wants_clock
+                and carries("clock", item["sentence"])
+                and any(word in item["sentence"] for word in ("闭店", "开门", "关门"))
+                else 1
+                if wants_clock and carries("clock", item["sentence"])
+                else 0,
+                round(item["score"], 2),
+                item["effective_from"],
+            ),
+            reverse=True,
+        )
         lines: list[str] = []
         citations: list[dict] = []
         used_terms: set[str] = set()
@@ -80,10 +97,8 @@ class Answerer(HybridAnswers):
         query_terms = set(content_tokens(plan.search_query))
         best = candidates[0]["score"] if candidates else 0.0
         for candidate in candidates:
-            # 一篇文档引一句就够；第二条引用要来自另一篇、而且确实补充了新信息。
-            if any(candidate["doc_id"] == cited["doc_id"] for cited in citations):
-                continue
-            # 第二条引用必须确实有分量，否则宁可只引一条，别“什么都引一遍”。
+            # 同一篇文档也可以引第二句：多部分问题（“几折，能不能叠加”）
+            # 往往一句答不全。但第二句必须确实补充了新信息，否则宁可只引一条。
             if citations and candidate["score"] < 0.6 * best:
                 break
             new_terms = set(tokenize(candidate["sentence"])) & query_terms
@@ -322,6 +337,14 @@ class Answerer(HybridAnswers):
         return None
 
     def _answer_doc(self, plan: Plan, trace=None) -> Answer:
+        # 纯“为什么”问题（没有“几天/多少/几点”这类附加问值）直接找因果句：
+        # “S05 那天为什么只能收现金”要的是网络交换机故障，不是“当天只收现金”的复述。
+        if has_any(plan.standalone, WHY_WORDS) and not re.search(
+            r"(几天|多少|几号|几点|多久|多长时间|多大)", plan.standalone
+        ):
+            body, citations = self._cause_block(plan, plan.window[0], plan.window[1], trace)
+            if citations:
+                return Answer(answer=body, answer_type="doc", citations=citations)
         result = self._search(plan, trace=trace)
         body, citations, confidence = self._doc_block(plan, result)
         top_score = result.ranked[0].score if result.ranked else 0.0

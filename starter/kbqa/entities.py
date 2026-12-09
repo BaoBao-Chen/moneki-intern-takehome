@@ -79,7 +79,7 @@ COUNT_QUESTION = ("多少份", "多少条", "多少杯", "多少家", "几家", 
 #: 兜底焦点：问了一个“量”，但没说是钱还是件数——答案句里至少要有个数字。
 VALUE_QUESTION = ("多少", "几", "多大", "多高", "多长")
 REASON_QUESTION = WHY_WORDS
-RULE_QUESTION = ("怎么算", "怎么计算", "口径", "算不算", "计入", "怎么统计", "算法", "怎么处理", "定义")
+RULE_QUESTION = ("怎么算", "怎么计算", "口径", "算不算", "计入", "怎么统计", "算法", "怎么处理", "定义", "叠加", "是否")
 ENTITY_QUESTION = ("哪个商品", "什么商品", "哪款", "哪个单品", "哪个产品", "哪家店", "哪个门店", "是谁", "谁负责")
 
 #: 破坏性与越权请求：直接拒答，连数据库都不碰。
@@ -151,8 +151,10 @@ class Catalog:
     def find_store(self, text: str) -> tuple[Optional[str], Optional[str]]:
         """返回 (store_id, 未知门店编号)。问到不存在的门店时第二项非空。"""
         lowered = normalise(text)
-        for code in re.findall(r"\bs\d{1,2}\b", lowered):
-            upper = code.upper()
+        # 编号常紧贴中文（“7月S02的净营业额”），`\b` 在中文与字母之间不成立，
+        # 所以用“前后不是字母/数字”来界定，而不是词边界。
+        for match in re.finditer(r"(?<![a-z0-9])s(\d{1,2})(?!\d)", lowered):
+            upper = "S" + match.group(1)
             if upper in self.store_ids():
                 return upper, None
             return None, upper
@@ -172,8 +174,8 @@ class Catalog:
 
     def find_product(self, text: str) -> tuple[Optional[str], Optional[str]]:
         lowered = normalise(text)
-        for code in re.findall(r"\bp\d{1,2}\b", lowered):
-            upper = code.upper()
+        for match in re.finditer(r"(?<![a-z0-9])p(\d{1,2})(?!\d)", lowered):
+            upper = "P" + match.group(1)
             if upper in {product["product_id"] for product in self.products}:
                 return upper, None
             return None, upper

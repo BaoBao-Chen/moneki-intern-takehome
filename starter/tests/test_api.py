@@ -13,6 +13,12 @@ def test_health_ok(client):
     assert body["llm_mode"] == "mock"
 
 
+def test_ui_ok(client):
+    response = client.get("/ui")
+    assert response.status_code == 200
+    assert "运营问答台" in response.text
+
+
 def test_metrics_summary_ok(client):
     response = client.get(
         "/api/metrics/summary", params={"start": "2026-06-01", "end": "2026-06-30"}

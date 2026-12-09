@@ -72,6 +72,8 @@ class TimeSpec:
     relative_now: bool = False
     """问的是“今天/现在/目前”。它只决定按哪天判生效，不产生数据区间。"""
     labels: list[str] = field(default_factory=list)
+    invalid: Optional[str] = None
+    """问句里出现了不存在的日期（6 月 35 号、2 月 30 号），交给上层反问。"""
 
     @property
     def window(self) -> Optional[tuple[str, str]]:
@@ -91,7 +93,7 @@ def _clamp_day(year: int, month: int, day: int) -> date:
 def parse_time(text: str, today: date) -> TimeSpec:
     """把问句里的时间说法解析成闭区间。找不到时间就返回空的 TimeSpec。"""
     spec = TimeSpec()
-    cleaned = text.replace(" ", "")
+    cleaned = text
     year_match = _YEAR.search(cleaned)
     year = int(year_match.group(1)) if year_match else None
     if "去年" in cleaned:
@@ -109,6 +111,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
         try:
             day = date(y, m, d)
         except ValueError:
+            spec.invalid = "日期不存在：%s" % match.group(0)
             continue
         windows.append((day.isoformat(), day.isoformat()))
         spec.labels.append(match.group(0))
@@ -168,6 +171,9 @@ def _ranges(cleaned: str, year: int, spec: TimeSpec) -> tuple[str, list[tuple[st
         if not (month and day and end_month and end_day):
             return None
         if not (1 <= month <= 12 and 1 <= end_month <= 12):
+            return None
+        if day > monthrange(y, month)[1] or end_day > monthrange(y, end_month)[1]:
+            spec.invalid = "日期不存在：%s" % match.group(0)
             return None
         start = _clamp_day(y, month, day)
         end = _clamp_day(y, end_month, end_day)
@@ -263,6 +269,10 @@ def _month_and_day_windows(
             spec.labels.append("%d月第%d周" % (month, number))
             continue
         days = [cn_number(match.group(1)) for match in _DAY.finditer(segment)]
+        bad = [day for day in days if day is not None and not (1 <= day <= monthrange(year, month)[1])]
+        if bad:
+            spec.invalid = "日期不存在：%d月%d日" % (month, bad[0])
+            continue
         days = [day for day in days if day and 1 <= day <= 31]
         if not days:
             windows.append(month_window(year, month))
@@ -277,7 +287,7 @@ def _month_and_day_windows(
 
 def loose_days(text: str) -> list[int]:
     """只说了“8 号”没说月份时，把日号拿出来，交给追问用上一轮的月份补全。"""
-    cleaned = text.replace(" ", "")
+    cleaned = text
     if _MONTH.search(cleaned):
         return []
     days = [cn_number(match.group(1)) for match in _DAY.finditer(cleaned)]

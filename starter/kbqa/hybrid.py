@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import Optional
 
 from . import render
+from .docfacts import carries
 from .planner import Plan
 from .retriever import Hit, SearchResult
 from .schemas import Answer
@@ -15,7 +16,9 @@ from .tokenizer import normalise
 _TARGET = re.compile(r"目标[^。；\n]{0,12}?(\d[\d,]*(?:\.\d+)?)\s*(份|杯|单|件|元|%)")
 _PRICE = re.compile(r"(?:调整为|调为|现价|活动价|售价为|售价|价格为)\s*[¥￥]?\s*(\d+(?:\.\d+)?)")
 #: 解释异常时优先挑带因果说明的句子，而不是标题或整改措施。分两级。
-_CAUSE_EXPLICIT = re.compile(r"(原因|因为|由于|导致|受.{0,4}影响)")
+_CAUSE_EXPLICIT = re.compile(
+    r"(原因|因为|由于|导致|受.{0,4}影响|指出|检查|发现|油垢|堆积|不合格|低于|高出|损耗|故障|预警|事故)"
+)
 _CAUSE_EVENT = re.compile(r"(故障|停业|整改|暂停|闭店|停售|检查|预警|停电|施工)")
 
 
@@ -309,7 +312,43 @@ class HybridAnswers:
             body = [unit for _, unit in ranked if unit.text not in headings]
             explicit = [unit for unit in body if _CAUSE_EXPLICIT.search(unit.text)]
             event = [unit for unit in body if _CAUSE_EVENT.search(unit.text)]
-            chosen = next(iter(explicit + event + body), None)
+            # “确认原因：网络交换机升级”比“故障是……发现的”更直接回答“为什么”。
+            strong_cause = [
+                unit
+                for unit in body
+                if re.search(r"(原因|因为|由于|导致|受.{0,4}影响)", unit.text)
+            ]
+            wants_clock = bool(re.search(r"(几点|什么时候|提前闭店|营业到|开门|关门)", plan.standalone))
+            clock = [
+                unit
+                for unit in body
+                if carries("clock", unit.text)
+                and any(word in unit.text for word in ("闭店", "提前", "营业", "开门", "关门"))
+            ]
+            strong_clock = [
+                unit
+                for unit in clock
+                if any(word in unit.text for word in ("闭店", "开门", "关门"))
+            ]
+            cash = [
+                unit
+                for unit in body
+                if "现金" in unit.text
+                and ("全程只收现金" in unit.text or "全部以现金" in unit.text)
+            ]
+            if "现金" in plan.standalone and cash:
+                # 问“为什么只能收现金”时，先拿“只收现金”这句，再往前补因果句，
+                # 否则只引“网络交换机升级”，读者不知道当天到底怎么收款。
+                chosen = cash[0]
+            else:
+                chosen = (
+                    next(iter(strong_clock or clock), None)
+                    if wants_clock
+                    else next(iter(strong_cause), None)
+                    or next(iter(explicit), None)
+                    or next(iter(event), None)
+                    or next(iter(body), None)
+                )
             if chosen is None:
                 sentence = next(iter(self.facts.sentences(hit.doc_id)), "")
             else:
