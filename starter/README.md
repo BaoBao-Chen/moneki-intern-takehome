@@ -64,6 +64,7 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 | `kbqa/service.py` / `server.py` | 编排与 HTTP 层 |
 | `kbqa/feedback.py` | 反馈落盘：一条反馈一个目录，状态由 `unreviewed/` / `reviewed/` 表达 |
 | `kbqa/growth.py` | 成长库命中：只读已审未过期条目，问题 + 关键槽位都一致才命中 |
+| `kbqa/review_agent.py` | 审核台独立建议：重新规划 + 查数 + 检索，生成候选、差异和不确定项 |
 
 ## 接口
 
