@@ -193,6 +193,30 @@
     }
     .linkbtn:hover { text-decoration: underline; }
 
+    .feedback-panel {
+      margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line);
+    }
+    .feedback-panel[hidden] { display: none; }
+    .feedback-panel textarea {
+      width: 100%; resize: vertical; min-height: 58px; max-height: 150px;
+      border: 1px solid var(--line); border-radius: 9px; padding: 8px 9px;
+      background: #fbf9f3; color: var(--ink); font: inherit; font-size: 12px;
+      line-height: 1.6; outline: none;
+    }
+    .feedback-panel textarea:focus { border-color: #9fc3ae; background: #fff; }
+    .feedback-actions { display: flex; gap: 8px; align-items: center; margin-top: 7px; flex-wrap: wrap; }
+    .feedback-send, .feedback-cancel {
+      border: 1px solid var(--line); background: #fff; color: var(--ink);
+      border-radius: 8px; padding: 5px 9px; cursor: pointer;
+      font: inherit; font-size: 11px;
+    }
+    .feedback-send { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+    .feedback-send:disabled { opacity: .55; cursor: wait; }
+    .feedback-cancel:hover { border-color: #bfb8a8; }
+    .feedback-status { color: var(--muted); font-size: 10px; }
+    .feedback-status.bad { color: #9b2c2c; }
+    .feedback-status.good { color: var(--accent); }
+
     .composer {
       display: flex; gap: 9px; align-items: flex-end;
       max-width: 920px; width: calc(100% - 68px); margin: 0 auto;
@@ -398,6 +422,11 @@
       return id;
     }
 
+    function newRequestId() {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+      return "req-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+    }
+
     function escapeHtml(value) {
       return String(value ?? "").replace(/[&<>"']/g, (char) => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -481,6 +510,21 @@
         ? `<button class="linkbtn" type="button" data-trace="${escapeHtml(payload.trace_id)}">查看 trace</button>`
         : "";
 
+      const feedbackHtml = payload.trace_id
+        ? `<button class="linkbtn" type="button" data-feedback="${escapeHtml(payload.trace_id)}" aria-label="对这条回答反馈">👎 反馈</button>`
+        : "";
+
+      const feedbackPanel = payload.trace_id
+        ? `<div class="feedback-panel" hidden>
+             <textarea class="feedback-input" rows="2" maxlength="2000" placeholder="哪里不对？例如数字不对、引用不对、答非所问…"></textarea>
+             <div class="feedback-actions">
+               <button class="feedback-send" type="button" data-feedback-send="${escapeHtml(payload.trace_id)}">提交反馈</button>
+               <button class="feedback-cancel" type="button" data-feedback-cancel="1">取消</button>
+               <span class="feedback-status"></span>
+             </div>
+           </div>`
+        : "";
+
       row.innerHTML = `
         <div class="avatar">M</div>
         <div class="bubble">
@@ -491,7 +535,8 @@
           <div class="answer">${formatAnswer(payload.answer || "（空回答）")}</div>
           ${citationHtml}
           ${evidenceHtml}
-          <div class="msg-foot">${traceHtml}</div>
+          <div class="msg-foot">${traceHtml}${feedbackHtml}</div>
+          ${feedbackPanel}
         </div>`;
       chat.appendChild(row);
       scrollBottom();
@@ -499,6 +544,73 @@
 
     function addError(message) {
       addAssistant({ answer: message, answer_type: "error", citations: [], data_evidence: [] });
+    }
+
+    function setFeedbackStatus(panel, text, kind) {
+      const status = panel.querySelector(".feedback-status");
+      if (!status) return;
+      status.textContent = text;
+      status.className = "feedback-status" + (kind ? " " + kind : "");
+    }
+
+    function toggleFeedback(button) {
+      const row = button.closest(".msg");
+      const panel = row && row.querySelector(".feedback-panel");
+      if (!panel) return;
+      const willOpen = panel.hidden;
+      panel.hidden = !willOpen;
+      if (willOpen) {
+        const input = panel.querySelector(".feedback-input");
+        input.focus();
+        panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
+
+    async function submitFeedback(button) {
+      const panel = button.closest(".feedback-panel");
+      const row = button.closest(".msg");
+      if (!panel || !row) return;
+      const input = panel.querySelector(".feedback-input");
+      const send = panel.querySelector(".feedback-send");
+      const cancel = panel.querySelector(".feedback-cancel");
+      const traceId = button.dataset.feedbackSend || "";
+      const message = input.value.trim();
+      send.disabled = true;
+      setFeedbackStatus(panel, "提交中…");
+      try {
+        const response = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            trace_id: traceId,
+            session_id: sessionId,
+            message,
+            client_request_id: newRequestId()
+          })
+        });
+        let payload;
+        try {
+          payload = await response.json();
+        } catch {
+          throw new Error("服务返回的不是 JSON（HTTP " + response.status + "）");
+        }
+        if (!response.ok) {
+          throw new Error(payload.error || ("HTTP " + response.status));
+        }
+        input.disabled = true;
+        send.disabled = true;
+        cancel.disabled = true;
+        setFeedbackStatus(panel, "已收到，感谢反馈。", "good");
+        const trigger = row.querySelector("[data-feedback]");
+        if (trigger) {
+          trigger.textContent = "已反馈";
+          trigger.disabled = true;
+          trigger.style.opacity = ".5";
+        }
+      } catch (error) {
+        setFeedbackStatus(panel, "提交失败：" + (error && error.message ? error.message : "未知错误"), "bad");
+        send.disabled = false;
+      }
     }
 
     function scrollBottom() {
@@ -607,8 +719,26 @@
     });
 
     chat.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-trace]");
-      if (button) openTrace(button.dataset.trace);
+      const traceButton = event.target.closest("[data-trace]");
+      if (traceButton) {
+        openTrace(traceButton.dataset.trace);
+        return;
+      }
+      const feedbackButton = event.target.closest("[data-feedback]");
+      if (feedbackButton) {
+        toggleFeedback(feedbackButton);
+        return;
+      }
+      const feedbackSend = event.target.closest("[data-feedback-send]");
+      if (feedbackSend) {
+        submitFeedback(feedbackSend);
+        return;
+      }
+      const feedbackCancel = event.target.closest("[data-feedback-cancel]");
+      if (feedbackCancel) {
+        const panel = feedbackCancel.closest(".feedback-panel");
+        if (panel) panel.hidden = true;
+      }
     });
 
     drawer.addEventListener("click", (event) => {

@@ -12,6 +12,7 @@ from .cleaning import build_clean_db, data_key, read_data_key
 from .docfacts import DocFacts
 from .config import Settings, load_settings
 from .entities import Catalog
+from .feedback import FeedbackStore
 from .index import load_index
 from .live import LiveEngine
 from .llm import LLMClient, LLMError
@@ -33,6 +34,7 @@ class Service:
         self.policy: Policy = load_policy()
         self.sessions = SessionStore()
         self.traces = TraceStore()
+        self.feedback = FeedbackStore()
         self.rebuild(only_if_missing=True)
 
     # -- 启动与重建 -------------------------------------------------------------
@@ -158,7 +160,16 @@ class Service:
             "data_evidence": answer.data_evidence,
             "trace_id": trace.trace_id,
         }
-        trace.step("response", {"answer_type": answer.answer_type, "notes": answer.notes})
+        trace.step(
+            "response",
+            {
+                "answer": answer.answer,
+                "answer_type": answer.answer_type,
+                "citations": answer.citations,
+                "data_evidence": answer.data_evidence,
+                "notes": answer.notes,
+            },
+        )
         self.traces.save(trace)
         return payload
 

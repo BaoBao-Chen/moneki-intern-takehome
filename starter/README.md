@@ -21,7 +21,7 @@ make test       # 跑测试
 make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 ```
 
-`DATA_DIR`、`KB_DIR`、`VAR_DIR` 也可以直接作为环境变量传给 `make run`。
+`DATA_DIR`、`KB_DIR`、`VAR_DIR`、`FEEDBACK_DIR` 也可以直接作为环境变量传给 `make run`。
 
 ## 依赖与环境
 
@@ -62,6 +62,7 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 | `kbqa/answerer.py` / `hybrid.py` / `render.py` | 组装回答 |
 | `kbqa/llm.py` / `live.py` / `toolspec.py` | 模型客户端与工具回路 |
 | `kbqa/service.py` / `server.py` | 编排与 HTTP 层 |
+| `kbqa/feedback.py` | 反馈落盘：一条反馈一个目录，状态由 `unreviewed/` / `reviewed/` 表达 |
 
 ## 接口
 
@@ -72,8 +73,25 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 | GET | `/api/metrics/daily` |
 | POST | `/api/retrieve` |
 | POST | `/api/chat` |
+| POST | `/api/feedback` |
 | GET | `/api/trace/{trace_id}` |
 | GET | `/api/data_quality` |
+
+## 反馈落盘
+
+`/ui` 每条回答下有点踩入口，提交后走 `POST /api/feedback`。第一版只做采集，不改变回答链路，也还没接入成长型知识库。
+
+默认落在工作区的 `搬山/data/feedback/`，可用 `FEEDBACK_DIR` 覆盖：
+
+```text
+feedback/
+  unreviewed/<feedback_id>/
+    feedback.json   # 原问题、原回答、trace_id、用户反馈
+    trace.json      # 当时的 trace 快照
+  reviewed/<feedback_id>/   # 人工审核后移到这里
+```
+
+状态只看父目录，不写第三状态；后续审核系统按此约定，过期或取消审核就移回 `unreviewed/`。写入用临时目录加原子改名，避免半条记录。
 
 ## 两种模式
 

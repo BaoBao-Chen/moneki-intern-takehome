@@ -42,6 +42,13 @@ class ChatRequest(BaseModel):
     question: Optional[Any] = None
 
 
+class FeedbackRequest(BaseModel):
+    trace_id: Optional[Any] = None
+    message: Optional[Any] = None
+    session_id: Optional[Any] = None
+    client_request_id: Optional[Any] = None
+
+
 class RetrieveRequest(BaseModel):
     query: Optional[Any] = None
     #: 只要求是正整数；超过索引片段总数时由服务按总数封顶（契约 §4）。
@@ -101,6 +108,29 @@ def retrieve(request: RetrieveRequest) -> dict:
 def chat(request: ChatRequest) -> dict:
     session_id = _as_text(request.session_id) or None
     return service().chat(session_id, _as_text(request.question))
+
+
+@app.post("/api/feedback")
+def feedback(request: FeedbackRequest):
+    """把一次点踩落成文件夹；状态只看所在的 unreviewed/reviewed 目录。"""
+    trace_id = _as_text(request.trace_id)
+    message = _as_text(request.message)
+    if not trace_id:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "trace_id 不能为空：反馈必须能回到当时那条回答"},
+        )
+    trace_payload = service().get_trace(trace_id) if trace_id else None
+    try:
+        return service().feedback.create(
+            trace_id=trace_id,
+            message=message,
+            session_id=_as_text(request.session_id) or None,
+            client_request_id=_as_text(request.client_request_id) or None,
+            trace=trace_payload,
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
 
 
 @app.get("/api/trace/{trace_id}")

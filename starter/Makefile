@@ -4,7 +4,7 @@
 PORT ?= 8000
 PY := uv run python
 
-export DATA_DIR KB_DIR VAR_DIR LLM_BASE_URL LLM_API_KEY LLM_MODEL
+export DATA_DIR KB_DIR VAR_DIR FEEDBACK_DIR LLM_BASE_URL LLM_API_KEY LLM_MODEL
 
 .PHONY: setup sync rebuild run test clean doctor
 

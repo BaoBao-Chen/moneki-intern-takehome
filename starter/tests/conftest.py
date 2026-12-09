@@ -22,6 +22,7 @@ FAKE_TEXT = "退款政策 v2 > 三、时限：外卖订单在订单送达后 24 
 @pytest.fixture(scope="session")
 def client(tmp_path_factory):
     os.environ["VAR_DIR"] = str(tmp_path_factory.mktemp("var"))
+    os.environ["FEEDBACK_DIR"] = str(tmp_path_factory.mktemp("feedback"))
     for key in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
         os.environ.pop(key, None)
 
