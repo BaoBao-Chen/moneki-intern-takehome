@@ -138,7 +138,7 @@ make test-review    # 审核台测试
 
 ## 最近一次验证
 
-- `make test`：100 passed；
+- `make test`：101 passed；
 - `make test-review`：18 passed；
 - 开发集 55 题：55/55（`镇魔/phase3-dev-4.json`）；
 - 主链路实测：成长库拒绝话术、数据回答都能命中；同月单店问题不命中，走原链路；
