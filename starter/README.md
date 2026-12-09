@@ -63,6 +63,7 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 | `kbqa/llm.py` / `live.py` / `toolspec.py` | 模型客户端与工具回路 |
 | `kbqa/service.py` / `server.py` | 编排与 HTTP 层 |
 | `kbqa/feedback.py` | 反馈落盘：一条反馈一个目录，状态由 `unreviewed/` / `reviewed/` 表达 |
+| `kbqa/growth.py` | 成长库命中：只读已审未过期条目，问题 + 关键槽位都一致才命中 |
 
 ## 接口
 
@@ -79,7 +80,7 @@ make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 
 ## 反馈落盘
 
-`/ui` 每条回答下有点踩入口，提交后走 `POST /api/feedback`。第一版只做采集，不改变回答链路，也还没接入成长型知识库。
+`/ui` 每条回答下有点踩入口，提交后走 `POST /api/feedback`。反馈先落盘；审核台人工定稿后写成长库，主服务下次回答会优先查成长库。
 
 默认落在工作区的 `搬山/data/feedback/`，可用 `FEEDBACK_DIR` 覆盖：
 
@@ -104,11 +105,30 @@ make test-review    # 审核台测试
 
 审核台会为每条反馈生成候选回答（优先问主服务 `/api/chat`，主服务不可用时回退原回答），人工编辑后提交为已审；成长库条目同步写入 `搬山/data/growth_kb/reviewed/`。已审可以重新编辑，也可以“撤回为未审”。
 
+## 成长库接入（Phase 3）
+
+主服务 `/api/chat` 在规划之后、调用原引擎之前先查成长库：
+
+- 只读成长库 `reviewed/`，并在读取时按 `expires_at` 过滤；
+- 问题做归一化后必须完全相同，关键槽位也必须完全相同；data/hybrid 还比指标、时间窗、对比窗和口径日；
+- 命中就直接返回人工定稿，不再走原引擎；trace 里多一步 `growth_hit`，带条目 ID、原反馈 ID、命中的问题和槽位；
+- 引用/数据证据沿用原反馈，避免 data 回答只剩文本、没有证据；
+- `/api/health` 返回 `growth_enabled` 和 `growth_entries`。
+
+目录默认 `搬山/data/growth_kb`，可用 `GROWTH_DIR` 覆盖；`GROWTH_KB_ENABLED=0` 可临时关掉命中。
+
 ## 两种模式
 
 配了 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 就走模型，没配就走本地模板回答。
 没有 Key 时服务照常启动，`/api/chat` 不会 500。
 
 这三个变量走环境变量。本地想攒着可以放 `.env`（已在 `.gitignore` 里），但 `make run` 不会自动读它，需要自己导进当前 shell。
+
+## 最近一次验证
+
+- `make test`：90 passed；
+- `make test-review`：18 passed；
+- 开发集 55 题：55/55；
+- 主链路实测：成长库拒绝话术、数据回答都能命中；同月单店问题不命中，走原链路。
 
 交接说明见 `HANDOVER.md`。

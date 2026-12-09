@@ -23,6 +23,8 @@ FAKE_TEXT = "退款政策 v2 > 三、时限：外卖订单在订单送达后 24 
 def client(tmp_path_factory):
     os.environ["VAR_DIR"] = str(tmp_path_factory.mktemp("var"))
     os.environ["FEEDBACK_DIR"] = str(tmp_path_factory.mktemp("feedback"))
+    os.environ["GROWTH_DIR"] = str(tmp_path_factory.mktemp("growth"))
+    os.environ["GROWTH_KB_ENABLED"] = "1"
     for key in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
         os.environ.pop(key, None)
 
@@ -51,6 +53,11 @@ def client(tmp_path_factory):
 
     retriever_module.Retriever.search = fake_search
     return TestClient(server.app)
+
+
+@pytest.fixture(scope="session")
+def growth_dir():
+    return Path(os.environ["GROWTH_DIR"])
 
 
 @pytest.fixture(scope="session")

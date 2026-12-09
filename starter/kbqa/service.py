@@ -13,6 +13,7 @@ from .docfacts import DocFacts
 from .config import Settings, load_settings
 from .entities import Catalog
 from .feedback import FeedbackStore
+from .growth import GrowthMatcher
 from .index import load_index
 from .live import LiveEngine
 from .llm import LLMClient, LLMError
@@ -68,6 +69,7 @@ class Service:
             self.tools, self.retriever, self.catalog, settings.today, self.data_period, self.facts
         )
         self.planner = Planner(self.catalog, settings.today, self.data_period, self._scout)
+        self.growth = GrowthMatcher(self.planner, feedback_dir=self.feedback.root)
 
     def _scout(self, text: str) -> tuple[float, float]:
         """给一句话探底：它的词在知识库里有多少、检索最高分多少。
@@ -92,6 +94,8 @@ class Service:
             "cleaning_report": report,
             "index_key": self.index.key[:12],
             "kb_warnings": self.index.warnings,
+            "growth_enabled": self.growth.enabled,
+            "growth_entries": len(self.growth.kb.read_usable()) if self.growth.kb else 0,
         }
 
     def metrics_summary(self, start: str, end: str, store_id=None, product_id=None) -> dict:
@@ -181,7 +185,12 @@ class Service:
             started = time.perf_counter()
             plan = self.planner.plan(question, history)
             trace.step("plan", plan.as_trace(), started=started)
-            answer = self._run_engine(plan, trace, history)
+            matched = self.growth.match(plan)
+            if matched is not None:
+                trace.step("growth_hit", matched.trace)
+                answer = matched.answer
+            else:
+                answer = self._run_engine(plan, trace, history)
             self.sessions.append(
                 session_id,
                 {
