@@ -7,17 +7,17 @@ import re
 import time
 from typing import Any, Callable
 
+from . import numbers as N
 from .answerer import Answerer
-from .schemas import Answer
+from .schemas import ANSWER_TYPES, Answer
 from .llm import LLMClient, LLMError
 from .planner import Plan
 from .toolspec import TOOLS
 
 MAX_TOOL_ROUNDS = 4
 MAX_BAD_ARGS = 2
-_DOC_MARK = re.compile(r"[\[【]\s*(KB-\d+)\s*[\]】]")
-_NUMBER = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?")
-_DATE_LIKE = re.compile(r"\d{4}-\d{2}-\d{2}")
+#: 只去掉成对的引用标记（[KB-013] / 【KB-013】），正文里的行内提及保留
+_DOC_MARK = re.compile(r"[\[【]\s*KB[-\u2010-\u2015]?0*\d{1,3}\s*[\]】]", re.IGNORECASE)
 
 SYSTEM_PROMPT = """你是一家连锁餐饮公司的经营分析助手，服务对象是运营同事。
 今天固定是 {today}，所有“现在/最近/目前”都以这一天为准。
@@ -49,6 +49,8 @@ class LiveEngine:
         self.today = today
         self.data_period = data_period
         self.budget = budget
+        #: 还剩这么多秒就不再发起新一轮调用：预算短的场景（8 秒硬时限）不能再用 10 秒门槛
+        self.min_remaining = min(10.0, max(0.5, budget / 10.0))
 
     # -- 主流程 -----------------------------------------------------------------
 
@@ -61,8 +63,8 @@ class LiveEngine:
 
         for round_index in range(MAX_TOOL_ROUNDS + 1):
             remaining = deadline - time.perf_counter()
-            if remaining < 10:
-                raise LLMError("budget", "整体耗时接近 /api/chat 的时限，已停止调用模型")
+            if remaining <= self.min_remaining:
+                raise LLMError("budget", "整体耗时接近时限，已停止调用模型")
             reply = self.client.chat_with_retry(
                 messages, TOOLS, budget=remaining, on_call=trace.llm
             )
@@ -134,37 +136,53 @@ class LiveEngine:
     def _finalise(
         self, plan: Plan, content: str, evidence: list[dict], retrieved: dict, trace
     ) -> Answer:
-        doc_ids = []
-        for match in _DOC_MARK.finditer(content):
-            if match.group(1) not in doc_ids:
-                doc_ids.append(match.group(1))
-        text = _DOC_MARK.sub("", content).strip()
+        doc_ids = N.kb_ids(content)
+        text = _DOC_MARK.sub("", content)
+        # 去掉引用后留下的空方括号
+        text = text.replace("[]", "").replace("【】", "").strip()
         citations = self._citations(plan, doc_ids)
+        money, counts = N.classify(evidence)
+        text = N.normalise(text, money, counts)
         allowed = self._allowed_numbers(plan, evidence, citations)
-        bad = [value for value in _numbers_in(text) if not _matches(value, allowed)]
+        bad = N.unmatched(text, allowed)
+        degraded = False
+        reason = ""
         if bad:
-            trace.step("number_check_failed", {"unmatched": bad[:5]})
-            fallback = self.answerer.answer(plan, trace)
-            fallback.notes.append(
-                "模型回答里的数字 %s 在工具结果里找不到，已改用按工具结果渲染的模板回答。"
-                % "、".join(str(value) for value in bad[:5])
+            serious = [token for token in bad if abs(token.value) >= 100]
+            if serious:
+                # 大额数字对不上，大概率是编的：直出工具结果，但必须显式说明，不再静默偷换
+                fallback = self.answerer.answer(plan, trace)
+                fallback.degraded = True
+                fallback.degrade_reason = "模型答案里 %s 等数字未能由工具结果核对，已改为按工具结果直出" % "、".join(
+                    token.raw for token in serious[:3]
+                )
+                fallback.notes.append(fallback.degrade_reason)
+                fallback.route = plan.slots.get("route") or {}
+                trace.step(
+                    "answer_downgraded",
+                    {"unmatched": [token.value for token in serious[:5]], "reason": fallback.degrade_reason},
+                )
+                return fallback
+            degraded = True
+            reason = "模型自行计算的 %s 未能直接核对，已保留原文并标注" % "、".join(
+                token.raw for token in bad[:3]
             )
-            return fallback
+            text = text + "\n\n（核对提示：%s，数字请以数据证据为准）" % "、".join(
+                token.raw for token in bad[:3]
+            )
+            trace.step("number_check_annotated", {"unmatched": [token.value for token in bad[:5]]})
         if not text:
             raise LLMError("empty_content", "模型最终回答为空")
-        if evidence and citations:
-            answer_type = "hybrid"
-        elif evidence:
-            answer_type = "data"
-        elif citations:
-            answer_type = "doc"
-        else:
-            answer_type = "refusal"
+        # 类型来自规划层的意图，不再由“有没有引用”反推——引用多一句不该把 data 改成 hybrid
+        answer_type = plan.intent if plan.intent in ANSWER_TYPES else _type_from_parts(evidence, citations)
         return Answer(
             answer=text,
             answer_type=answer_type,
             citations=citations,
             data_evidence=evidence,
+            degraded=degraded,
+            degrade_reason=reason,
+            route=plan.slots.get("route") or {},
         )
 
     def _citations(self, plan: Plan, doc_ids: list[str]) -> list[dict]:
@@ -181,31 +199,26 @@ class LiveEngine:
                 citations.append(citation)
         return citations
 
-    def _allowed_numbers(self, plan: Plan, evidence: list[dict], citations: list[dict]) -> list[float]:
-        allowed: list[float] = []
-        for item in evidence:
-            allowed.extend(_numbers_in(json.dumps(item, ensure_ascii=False)))
-        for citation in citations:
-            allowed.extend(_numbers_in(self.answerer.retriever.index.texts.get(citation["doc_id"], "")))
-        allowed.extend(_numbers_in(plan.question))
-        allowed.extend(_numbers_in(plan.standalone))
-        if plan.window:
-            allowed.extend(_numbers_in(" ".join(plan.window)))
-        derived = []
-        for value in allowed:
-            derived.extend([round(value, 2), round(value)])
-        return sorted(set(allowed + derived))
+    def _allowed_numbers(self, plan: Plan, evidence: list[dict], citations: list[dict]) -> set[float]:
+        years = [float(self.today[:4])] if self.today[:4].isdigit() else []
+        for bound in (self.data_period.get("start"), self.data_period.get("end")):
+            if bound and bound[:4].isdigit():
+                years.append(float(bound[:4]))
+        return N.allowed_values(
+            evidence,
+            citation_texts=[
+                self.answerer.retriever.index.texts.get(citation["doc_id"], "") for citation in citations
+            ],
+            questions=[plan.question, plan.standalone or "", " ".join(plan.window or ())],
+            extra_values=years,
+        )
 
 
-def _numbers_in(text: str) -> list[float]:
-    values = []
-    for match in _NUMBER.finditer(_DATE_LIKE.sub(lambda m: m.group(0).replace("-", " "), text or "")):
-        try:
-            values.append(float(match.group(0).replace(",", "")))
-        except ValueError:
-            continue
-    return values
-
-
-def _matches(value: float, allowed: list[float]) -> bool:
-    return any(abs(value - candidate) <= 0.011 for candidate in allowed)
+def _type_from_parts(evidence: list[dict], citations: list[dict]) -> str:
+    if evidence and citations:
+        return "hybrid"
+    if evidence:
+        return "data"
+    if citations:
+        return "doc"
+    return "refusal"
