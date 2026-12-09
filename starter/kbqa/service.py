@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+import uuid
 from typing import Any, Optional
 
 from .answerer import Answerer
@@ -149,6 +150,40 @@ class Service:
             return {"error": "工具 %s 执行失败：%s" % (name, exc)}
 
     # -- 问答 -------------------------------------------------------------------
+
+    def review_answer(self, question: str) -> dict:
+        """审核台专用：独立规划、查数、检索，不经过成长库和 /api/chat。
+
+        这是审核建议的“证据引擎”，不是线上回答路径。它只返回一次回答和完整
+        trace，由审核台展示给人工判断，不写 session，也不写成长库。
+        """
+        trace = Trace(
+            trace_id="review-" + uuid.uuid4().hex[:12],
+            question=question or "",
+            session_id=None,
+        )
+        plan = self.planner.plan(question or "", [])
+        trace.step("review_plan", plan.as_trace())
+        answer = self.answerer.answer(plan, trace)
+        trace.step(
+            "review_answer",
+            {
+                "answer": answer.answer,
+                "answer_type": answer.answer_type,
+                "citations": answer.citations,
+                "data_evidence": answer.data_evidence,
+                "notes": answer.notes,
+            },
+        )
+        return {
+            "answer": answer.answer,
+            "answer_type": answer.answer_type,
+            "citations": answer.citations,
+            "data_evidence": answer.data_evidence,
+            "notes": answer.notes,
+            "plan": plan.as_trace(),
+            "trace": trace.as_dict(),
+        }
 
     def chat(self, session_id: Optional[str], question: str) -> dict:
         trace = Trace(

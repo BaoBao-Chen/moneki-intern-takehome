@@ -12,6 +12,11 @@ from .timeparse import TimeSpec, loose_days, parse_time
 class FollowUps:
     """需要目录（认门店与商品）和固定的“今天”。"""
 
+    _MONTH_PATTERN = re.compile(
+        r"[零一二三四五六七八九十两0-9]{1,3}\s*月(?:份)?"
+        r"(?:[零一二三四五六七八九十两0-9]{1,3}\s*[日号])?"
+    )
+
     def __init__(self, catalog: E.Catalog, today: date) -> None:
         self.catalog = catalog
         self.today = today
@@ -55,6 +60,9 @@ class FollowUps:
         if new_spec.windows or new_spec.whole_period:
             for label in old_spec.labels:
                 cleaned = cleaned.replace(label, "")
+            # 旧问题可能是“七月”，而 labels 只有“7月”；两种写法都要去掉，
+            # 否则“那八月呢”会把七月和八月一起解析，最后又答回七月。
+            cleaned = self._MONTH_PATTERN.sub("", cleaned)
             for word in ("现在", "目前", "当前", "最近"):
                 cleaned = cleaned.replace(word, "")
         extra = re.sub(r"^(那么|那|接着|然后)", "", question.strip())

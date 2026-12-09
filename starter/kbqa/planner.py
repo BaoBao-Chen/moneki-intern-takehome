@@ -239,6 +239,7 @@ class Planner:
         asks_why = E.has_any(text, E.WHY_WORDS)
         asks_target = E.has_any(text, E.TARGET_WORDS)
         asks_price = E.has_any(text, E.PRICE_WORDS)
+        asks_event = E.has_any(text, E.EVENT_WORDS)
         asks_amount = E.has_any(text, ("多少", "几", "是多少", "有多少")) or asks_rank
 
         asks_business = E.has_any(text, E.BUSINESS_WORDS)
@@ -250,14 +251,24 @@ class Planner:
             or asks_payment
             or E.has_any(text, E.SALES_RANK_WORDS)
             or (asks_business and plan.slots.get("time_scoped"))
+            or (
+                asks_amount
+                and (plan.store_id or plan.product_id or plan.slots.get("time_explicit"))
+            )
+            or (asks_event and (explicit_metric or abnormal))
         )
-        compares = len(windows) > 1 and E.has_any(text, E.TREND_WORDS)
+        compares = len(windows) > 1 and (
+            E.has_any(text, E.TREND_WORDS) or re.search(r"(比|哪个|哪个月|哪家|哪款)", text)
+        )
         if asks_target:
             plan.kind, plan.intent = "target", "hybrid"
         elif asks_price and plan.product_id:
             plan.kind, plan.intent = "price", "hybrid"
-        elif (asks_why or abnormal) and has_subject and (explicit_metric or abnormal):
+        elif (asks_why or abnormal or asks_event) and has_subject and (
+            explicit_metric or abnormal
+        ):
             # “怎么这么低”“一单都没有”也是在问原因，不必出现“为什么”三个字。
+            # 事件类问题（停业、故障、台风）即使带了“损失多少”，也要把数字和原因一起答。
             plan.kind, plan.intent = "anomaly", "hybrid"
         elif compares:
             # 两个时间 + 比较说法：问的就是这两段时间的数字，指标没写就按净营业额。
