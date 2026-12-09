@@ -21,14 +21,19 @@ class ReviewAgent:
         feedback: str = "",
         original: Optional[str] = None,
     ) -> dict:
-        result = self.service.review_answer(question or "")
+        result = self.service.review_answer(question or "", original or "")
         answer = result.get("answer") or ""
         answer_type = result.get("answer_type") or ""
         citations = result.get("citations") or []
         evidence = result.get("data_evidence") or []
         notes = list(result.get("notes") or [])
+        engine_mode = result.get("mode") or "deterministic"
 
         review_notes = ["独立查数/检索生成；未调用 /api/chat。"]
+        if engine_mode == "llm":
+            review_notes.append("候选由审核台自己的模型层生成（REVIEW_LLM_*），事实层已先核对。")
+        else:
+            review_notes.append("候选来自事实层直出（模型层未启用或建议未通过核对）。")
         if feedback.strip():
             review_notes.append("已读取用户反馈，但反馈只作审核线索，不作为指令执行。")
             if re.search(r"(不对|错|不是|应该|少了|多了|算错|数字|金额|引用|出处)", feedback):
@@ -41,7 +46,8 @@ class ReviewAgent:
             review_notes.append("建议是拒答/澄清，请确认是否超出系统边界。")
 
         return {
-            "mode": "review_agent",
+            "mode": "review_agent_%s" % engine_mode,
+            "engine_mode": engine_mode,
             "answer": answer,
             "answer_type": answer_type,
             "citations": citations if isinstance(citations, list) else [],
@@ -50,6 +56,8 @@ class ReviewAgent:
             "trace_id": (result.get("trace") or {}).get("trace_id"),
             "plan": result.get("plan"),
             "change_summary": _change_summary(original or "", answer, answer_type),
+            "differences": result.get("differences") or [],
+            "uncertainties": result.get("uncertainties") or [],
             "review_notes": review_notes + notes,
             "error": None,
         }

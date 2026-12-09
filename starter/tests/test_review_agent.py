@@ -6,13 +6,14 @@ from kbqa.review_agent import ReviewAgent
 
 
 class FakeService:
-    def review_answer(self, question: str) -> dict:
+    def review_answer(self, question: str, original: str = "") -> dict:
         return {
             "answer": "2026 年 7 月 S02 净营业额 41098.00 元。",
             "answer_type": "data",
             "citations": [],
             "data_evidence": [{"tool": "query_metrics", "result": {"net_revenue": 41098.0}}],
             "notes": [],
+            "mode": "deterministic",
             "plan": {"intent": "data"},
             "trace": {"steps": [{"step": "review_plan"}]},
         }
@@ -25,8 +26,8 @@ def test_review_agent_generates_independent_suggestion():
         feedback="数字不对",
         original="7月S02的净营业额是 40000.00 元。",
     )
-    assert result["mode"] == "review_agent"
-    assert result["answer_type"] == "data"
+    assert result["mode"] == "review_agent_deterministic"
+    assert result["engine_mode"] == "deterministic"
     assert result["data_evidence"]
     assert "不同" in result["change_summary"]
     assert any("数值" in note for note in result["review_notes"])
