@@ -183,9 +183,14 @@ def build_index(kb_dir: Path) -> BM25Index:
     documents, warnings = load_knowledge_base(kb_dir)
     # 一篇文档可以切成多块，必须全部保留；不能按 doc_id 去重（那会只留最后一段）。
     chunks = list(chunk_documents(documents))
-    docs_meta = {document.doc_id: document.meta() for document in documents}
+    # 编号撞车时 loader 已经把两篇都留下了（并写了告警）。docs_meta / texts 以编号为键，
+    # 这里取先出现者，不静默覆盖；撞车本身由 kb_warnings 暴露给 doctor 与 health。
+    docs_meta: dict = {}
+    texts: dict = {}
+    for document in documents:
+        docs_meta.setdefault(document.doc_id, document.meta())
+        texts.setdefault(document.doc_id, document.text)
     aliases = build_alias_table(documents)
-    texts = {document.doc_id: document.text for document in documents}
     return BM25Index(chunks, docs_meta, aliases, content_key(kb_dir), warnings, texts)
 
 

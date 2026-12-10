@@ -13,8 +13,9 @@ from typing import Optional
 #: 契约 L13：doc_id 与文件格式无关；md / txt / html 都要进索引。
 SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html"}
 
-#: 文件名开头的编号就是 doc_id，与文件格式无关（契约 §0）。
-_DOC_ID = re.compile(r"^(KB-\d+)")
+#: 文件名开头的编号就是 doc_id，与文件格式无关（契约 L13）。
+#: 大小写不敏感：`kb-074_…` 与 `KB-074_…` 是同一篇文档。
+_DOC_ID = re.compile(r"^(KB-\d+)", re.IGNORECASE)
 _FRONT_MATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.S)
 _STORE_CODE = re.compile(r"\bS\d{2}\b")
 
@@ -237,10 +238,19 @@ def load_document(path: Path) -> Optional[Document]:
         text = parser.text()
         meta = {"title": html_title.split("-")[0].strip() or html_title}
 
+    # 契约 L13：doc_id 指**文件名开头的编号**，与文件格式无关。
+    # YAML 头里的 doc_id 只是上游的自我声明，写错也不能顶替身份；不一致时以文件名为准，
+    # 把两个编号都写进告警，交给 doctor / health 去暴露，而不是静默采信任何一边。
     match = _DOC_ID.match(path.name)
-    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
-    if not doc_id:
+    if not match:
         return None
+    doc_id = match.group(1).upper()
+    declared_id = str(meta.get("doc_id") or "").strip().upper()
+    if declared_id and declared_id != doc_id:
+        warnings.append(
+            "YAML 头编号与文件名不一致：%s 头部写 %s，以文件名 %s 为准"
+            % (path.name, declared_id, doc_id)
+        )
 
     declared = meta.get("stores")
     stores = declared or _sorted_unique(_STORE_CODE.findall(text))
@@ -277,10 +287,16 @@ def _guess_type(filename: str, text: str) -> str:
 
 
 def load_knowledge_base(kb_dir: Path) -> tuple[list[Document], list[str]]:
-    """加载整个知识库目录，返回（文档列表，告警列表）。"""
+    """加载整个知识库目录，返回（文档列表，告警列表）。
+
+    去重按**文件路径**，不按 doc_id：doc_id 撞车时按编号去重会静默丢篇，而
+    "头部写错编号"恰恰会制造撞车（KB-074 的头部写 KB-047）。撞车本身是上游错误
+    （README §二.1：编号不复用），处理方式是**两篇都保留、告警写清**，不是悄悄留一篇。
+    """
     documents: list[Document] = []
     warnings: list[str] = []
-    seen: dict[str, Path] = {}
+    seen_paths: set[Path] = set()
+    first_by_id: dict[str, Path] = {}
     if not kb_dir.exists():
         return documents, ["知识库目录不存在：%s" % kb_dir]
     for path in sorted(kb_dir.rglob("*")):
@@ -288,17 +304,23 @@ def load_knowledge_base(kb_dir: Path) -> tuple[list[Document], list[str]]:
             continue
         if path.suffix.lower() not in SUPPORTED_SUFFIXES:
             continue
+        key = path.resolve()
+        if key in seen_paths:
+            warnings.append("同一个文件被扫到两次，已跳过重复的一份：%s" % path.name)
+            continue
+        seen_paths.add(key)
         document = load_document(path)
         if document is None:
             warnings.append("跳过没有 KB 编号的文件：%s" % path.name)
             continue
-        if document.doc_id in seen:
+        holder = first_by_id.get(document.doc_id)
+        if holder is None:
+            first_by_id[document.doc_id] = path
+        else:
             warnings.append(
-                "doc_id 重复：%s 同时出现在 %s 与 %s"
-                % (document.doc_id, seen[document.doc_id].name, path.name)
+                "doc_id 撞车：%s 同时出现在 %s 与 %s，两篇的片段都保留，元数据以先出现者为准"
+                % (document.doc_id, holder.name, path.name)
             )
-            continue
-        seen[document.doc_id] = path
         warnings.extend(document.warnings)
         documents.append(document)
     return documents, warnings
