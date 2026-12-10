@@ -53,7 +53,7 @@
 
 ## 当前验证
 
-- 公开评测：**22/22（100%）**，报告见**[docs/phase1-eval-report.md](docs/phase1-eval-report.md)**。
+- 公开评测：**22/22（100%）**，报告见 **[docs/phase1-eval-report.md](docs/phase1-eval-report.md)**。
 - 有记录的三道闸门：14/22 → 16/22 → 22/22。
 - `starter` 全量测试：**131 passed**。
 - 干净重建：35 篇文档、186 个片段、`valid_sales_rows=18168`。
