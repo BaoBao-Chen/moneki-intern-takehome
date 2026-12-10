@@ -41,30 +41,37 @@ class MetricExpr:
 
 
 def metric_expressions(policy: Policy, alias: str = "") -> MetricExpr:
-    """按声明口径构造汇总片段。alias 用于多表连接时给列加表别名。"""
+    """按声明口径构造汇总片段。alias 用于多表连接时给列加表别名。
+
+    只认清洗层落下的**分类列**：`is_sale = 1` 才是销售行，`is_refund = 1` 才是退款行。
+    不再用"非退款即销售"去推——表里现在只有这两类行，但那是清洗层的保证，不是查询层的假设。
+    """
 
     def col(name: str) -> str:
         return "%s.%s" % (alias, name) if alias else name
 
+    sale = col("is_sale")
     refund_flag = col("is_refund")
     amount = col("amount_cents")
     qty_col = col("qty")
     order_col = col("order_id")
+    measured = "(%s = 1 OR %s = 1)" % (sale, refund_flag)
 
     if policy.refund_in_net:
-        net = "COALESCE(SUM(%s), 0)" % amount
+        net = "COALESCE(SUM(CASE WHEN %s THEN %s ELSE 0 END), 0)" % (measured, amount)
         refund = "COALESCE(SUM(CASE WHEN %s = 1 THEN -%s ELSE 0 END), 0)" % (refund_flag, amount)
-        qty = "COALESCE(SUM(CASE WHEN %s = 0 THEN %s ELSE -%s END), 0)" % (
-            refund_flag, qty_col, qty_col)
+        qty = "COALESCE(SUM(CASE WHEN %s = 1 THEN %s WHEN %s = 1 THEN -%s ELSE 0 END), 0)" % (
+            sale, qty_col, refund_flag, qty_col)
     else:
-        net = "COALESCE(SUM(CASE WHEN %s = 0 THEN %s ELSE 0 END), 0)" % (refund_flag, amount)
+        net = "COALESCE(SUM(CASE WHEN %s = 1 THEN %s ELSE 0 END), 0)" % (sale, amount)
         refund = "0"
-        qty = "COALESCE(SUM(CASE WHEN %s = 0 THEN %s ELSE 0 END), 0)" % (refund_flag, qty_col)
+        qty = "COALESCE(SUM(CASE WHEN %s = 1 THEN %s ELSE 0 END), 0)" % (sale, qty_col)
 
     if policy.aov_denominator == "distinct_valid_orders":
-        orders = "COUNT(DISTINCT CASE WHEN %s = 0 THEN %s END)" % (refund_flag, order_col)
+        orders = "COUNT(DISTINCT CASE WHEN %s = 1 THEN %s END)" % (sale, order_col)
     else:
-        orders = "COUNT(*)"
+        # v2 语义：分母是明细行数——同样只数计量行，不把非计量行算进去。
+        orders = "COUNT(CASE WHEN %s THEN 1 END)" % measured
 
     return MetricExpr(net=net, refund=refund, orders=orders, qty=qty)
 
@@ -116,7 +123,11 @@ class DataTools:
         return json.loads(row[0]) if row else {}
 
     def valid_sales_rows(self) -> int:
-        return int(self.conn.execute("SELECT COUNT(*) FROM sales_clean").fetchone()[0])
+        """契约 §1：按 KB-001 清洗后保留的明细行数（销售行 + 退款行）。"""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM sales_clean WHERE is_sale = 1 OR is_refund = 1"
+        ).fetchone()
+        return int(row[0])
 
     def stores(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM stores ORDER BY store_id")]
@@ -292,7 +303,7 @@ class DataTools:
 
     def first_sale_date(self, product_id: str) -> Optional[str]:
         row = self.conn.execute(
-            "SELECT MIN(date) FROM sales_clean WHERE product_id = ? AND is_refund = 0",
+            "SELECT MIN(date) FROM sales_clean WHERE product_id = ? AND is_sale = 1",
             (product_id.strip().upper(),),
         ).fetchone()
         return row[0] if row and row[0] else None
@@ -311,7 +322,7 @@ class DataTools:
         rows = self.conn.execute(
             """
             SELECT date, amount_cents, qty, store_id FROM sales_clean
-            WHERE product_id = ? AND is_refund = 0 AND qty > 0 AND date >= ? AND date <= ?%s
+            WHERE product_id = ? AND is_sale = 1 AND qty > 0 AND date >= ? AND date <= ?%s
             ORDER BY date
             """
             % clause,

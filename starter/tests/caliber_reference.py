@@ -111,6 +111,10 @@ def clean_rows_from_source() -> list[dict]:
             if key in seen:
                 continue
             seen.add(key)
+            # KB-001 §4 是两个不等式：销售行 >0、退款行 <0。`amount == 0` 落在定义之外，
+            # 既不是销售行也不是退款行，不进计量（这条是本轮补上的，之前与生产代码同错）。
+            if cents == 0:
+                continue
             kept.append(
                 {
                     "order_id": order,
@@ -121,6 +125,7 @@ def clean_rows_from_source() -> list[dict]:
                     "amount_cents": cents,
                     "payment": pay,
                     "is_refund": 1 if cents < 0 else 0,
+                    "is_sale": 1 if cents > 0 else 0,
                 }
             )
     finally:
@@ -146,7 +151,7 @@ def summary_from_rows(rows: list[dict], start: str, end: str,
         if row["is_refund"]:
             refund += -row["amount_cents"]
             qty -= row["qty"]
-        else:
+        elif row["is_sale"]:
             orders.add(row["order_id"])
             qty += row["qty"]
     orders_n = len(orders)
@@ -170,7 +175,7 @@ def daily_from_rows(rows: list[dict], start: str, end: str, store_id: Optional[s
             continue
         bucket = by_day.setdefault(row["date"], {"net": 0, "orders": set()})
         bucket["net"] += row["amount_cents"]
-        if not row["is_refund"]:
+        if row["is_sale"]:
             bucket["orders"].add(row["order_id"])
     days = []
     cursor = date.fromisoformat(start)

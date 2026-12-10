@@ -34,7 +34,8 @@ _PATTERN_REGEX = {
 _CURRENCY = str.maketrans("", "", "¥￥ \t　")
 
 #: 清洗逻辑的版本号。清洗规则或库表结构变了就加一，保证旧 clean.db 会失效重建。
-CLEANING_VERSION = "clean-2"
+#: clean-3：明细三态（销售 / 退款 / 非计量）+ 显式 is_sale 列。
+CLEANING_VERSION = "clean-3"
 
 REMOVAL_REASONS = (
     "1_unparseable_date",
@@ -44,6 +45,12 @@ REMOVAL_REASONS = (
     "5_product_not_in_products",
     "6_duplicate_row",
     "7_refund_excluded",
+    # 解析失败与"空"是两种病：`38元`、`1,234.00` 这类写法解析不出来，但金额不空。
+    # 手册 §2.3 只说了怎么去掉 `¥` 再解析，没说解析失败怎么算，所以单列一栏，别冒充"空金额"。
+    "8_amount_unparseable",
+    # 手册 §4 用两个不等式定义销售行与退款行，`amount == 0` 落在定义之外：
+    # 既不是销售行也不是退款行，不进 sales_clean，也不进任何计量。
+    "9_not_measured",
 )
 
 
@@ -159,10 +166,12 @@ def clean_rows(
                 cents = int((Decimal(str(price)) * qty * 100).to_integral_value())
                 status = "ok"
 
-        if status != "ok":
+        if status == "empty":
             report.removed["2_empty_amount"] += 1
-            if status == "bad":
-                report.note_unparseable_amount += 1
+            continue
+        if status == "bad":
+            report.removed["8_amount_unparseable"] += 1
+            report.note_unparseable_amount += 1
             continue
         if qty is None or qty <= 0:
             report.removed["3_qty_le_zero"] += 1
@@ -192,16 +201,33 @@ def clean_rows(
         seen.add(key)
 
         is_refund = 1 if cents < 0 else 0
+        # KB-001 §4 是两个不等式：销售行 `amount > 0`、退款行 `amount < 0`。
+        # `amount == 0` 落在定义之外——不是销售行，也不是退款行，不进清洗表，
+        # 否则它会以"销售行"的身份混进 valid_sales_rows、订单数、销量与按天客单价。
+        if cents == 0:
+            report.removed["9_not_measured"] += 1
+            continue
         # 声明要求退款不计入净额时，退款行在清洗阶段直接剔除（v2 §2.6）。
         if not policy.refund_in_net and is_refund:
             report.removed["7_refund_excluded"] += 1
             continue
+        # is_sale 是显式分类列：下游只认这一列，不再用"非退款就是销售"去推。
         kept.append(
-            (order_id, day.isoformat(), store_id, product_id, qty, cents, payment, is_refund)
+            (
+                order_id,
+                day.isoformat(),
+                store_id,
+                product_id,
+                qty,
+                cents,
+                payment,
+                is_refund,
+                1 - is_refund,
+            )
         )
     report.kept_rows = len(kept)
-    report.kept_refund_rows = sum(1 for row in kept if row[-1])
-    report.kept_sales_rows = report.kept_rows - report.kept_refund_rows
+    report.kept_refund_rows = sum(1 for row in kept if row[-2])
+    report.kept_sales_rows = sum(1 for row in kept if row[-1])
     return kept, report
 
 
@@ -211,7 +237,7 @@ CREATE TABLE products (product_id TEXT PRIMARY KEY, product_name TEXT,
                        product_category TEXT, unit_price REAL);
 CREATE TABLE sales_clean (
     order_id TEXT, date TEXT, store_id TEXT, product_id TEXT,
-    qty INTEGER, amount_cents INTEGER, payment TEXT, is_refund INTEGER
+    qty INTEGER, amount_cents INTEGER, payment TEXT, is_refund INTEGER, is_sale INTEGER
 );
 CREATE INDEX idx_clean_date ON sales_clean(date);
 CREATE INDEX idx_clean_store ON sales_clean(store_id);
@@ -309,7 +335,7 @@ def build_clean_db(
         out.executescript(_SCHEMA)
         out.executemany("INSERT INTO stores VALUES (?,?,?,?)", stores)
         out.executemany("INSERT INTO products VALUES (?,?,?,?)", products)
-        out.executemany("INSERT INTO sales_clean VALUES (?,?,?,?,?,?,?,?)", rows)
+        out.executemany("INSERT INTO sales_clean VALUES (?,?,?,?,?,?,?,?,?)", rows)
         out.execute(
             "INSERT INTO meta VALUES ('cleaning_report', ?)",
             (json.dumps(report.as_dict(), ensure_ascii=False),),
