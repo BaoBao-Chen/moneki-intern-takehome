@@ -27,6 +27,7 @@ from .route import route
 from .sessions import SessionStore
 from .toolspec import TOOL_NAMES, TOOLS
 from .tools import DataTools
+from .timeparse import parse_time
 from .trace import Trace, TraceStore
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -113,10 +114,13 @@ class Service:
     def retrieve(self, query: str, top_k: int = 5) -> dict:
         """契约 §4：片段够就恰好给 top_k 条，不够才少给。
 
-        `top_k` 大于索引里的片段总数时按总数封顶——这正是契约允许少给的那种情况。
+        问句里的时间点决定"当时有效"的判定：问"2026 年 5 月"要按 5 月末选版本，不能按今天。
+        时点用 :func:`timeparse.parse_time` 解析——与 /api/chat 同一条规则（月粒度取窗口末日）。
+        这里只传 `as_of`，**不打开** `historical`：那会整段跳过时效过滤，把现行版和废止版一起放进来。
         """
         wanted = max(1, min(int(top_k or 5), len(self.index.chunks) or 1))
-        result = self.retriever.search(query or "", top_k=wanted)
+        as_of = parse_time(query or "", self.settings.today).as_of or self.settings.today
+        result = self.retriever.search(query or "", top_k=wanted, as_of=as_of)
         return {"results": [hit.as_result() for hit in result.hits]}
 
     # -- 工具执行（live 模式下由模型驱动） ---------------------------------------
