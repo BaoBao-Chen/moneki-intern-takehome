@@ -15,7 +15,9 @@ from .chunker import CHUNKER_VERSION, Chunk, chunk_documents
 from .loader import Document, load_knowledge_base
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
-INDEX_VERSION = "bm25-3"
+#: 索引产物格式/口径版本。加载或切块语义一变就要加一，否则旧 index.json 会被继续命中。
+#: bm25-4：doc_id 改由文件名决定、去重键改为文件路径、片段前缀随之变化。
+INDEX_VERSION = "bm25-4"
 K1 = 1.5
 B = 0.75
 
