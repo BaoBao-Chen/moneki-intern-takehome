@@ -1,25 +1,19 @@
 # 经营看板 + 问答服务
 
-完整的启动教程（环境、重建、运行、测试、换库）见 **[starter/README.md](starter/README.md)**。
+## 第一阶段
 
-<!-- 其余内容（提交材料索引、设计说明等）由作者补充。 -->
-
-## 第一阶段范围
-
-这次只评四个接口：
+只看这四个接口：
 
 - `GET /api/health`
 - `GET /api/metrics/summary`
 - `GET /api/metrics/daily`
 - `POST /api/retrieve`
 
-四接口不依赖大模型、不需要 Key、不需要前端。仓库里另外还有 `/api/chat`、`/ui`、反馈、审核台、成长库、layered/live 等扩展；它们是题目之外的工作，不影响上面四个接口的验收，详见下面的“题目之外我做了什么”。
+仓库里另外还有 `/api/chat`、`/ui`、反馈、审核台、成长库、layered/live 等扩展；它们是题目之外的工作，不影响上面四个接口的验收。
 
 ## 启动方式
 
-<!-- 启动方式由作者按自己的要求补写；本节暂不写命令。 -->
-
-运行、重建、换库和测试的详细说明见 **[starter/README.md](starter/README.md)**；根 README 这一节以作者最终补写的内容为准。
+运行、重建、换库和测试的详细说明见 **[starter/README.md](starter/README.md)**；
 
 ## 四个接口
 
@@ -30,9 +24,7 @@
 | GET | `/api/metrics/daily` | 闭区间逐日指标，缺日补 0，`aov` 可为 `null` |
 | POST | `/api/retrieve` | 只做检索，不调用大模型；返回 `doc_id`、`chunk_id`、`score`、`text` |
 
-字段和参数以 `docs/API_CONTRACT.md` 为准。系统的“今天”固定为 `2026-09-01`。
-
-## 我修了什么
+## 我修了什么？
 
 公开评测最终 **22/22（100%）**。第一阶段定位并修掉了 8 条根因：
 
@@ -47,7 +39,7 @@
 
 每条的“现象 / 假设 / 验证 / 根因 / 修复 / 回归测试”在 **[DEBUG_LOG.md](DEBUG_LOG.md)**；原始排查底稿在 **[docs/DEBUG_shturl.md](docs/DEBUG_shturl.md)**。
 
-## 题目之外我做了什么，为什么
+## 题目之外我做了什么，为什么？
 
 这些不是第一阶段四接口的验收所需，代码保留在仓库里，但不影响四接口；其中审核台本体在仓库外的 `搬山/review_app`，不是 clean clone 可独立运行的交付承诺。
 
@@ -61,7 +53,7 @@
 
 ## 当前验证
 
-- 公开评测：**22/22（100%）**，报告见 `docs/phase1-eval-report.md`。
+- 公开评测：**22/22（100%）**，报告见**[docs/phase1-eval-report.md](docs/phase1-eval-report.md)**。
 - 有记录的三道闸门：14/22 → 16/22 → 22/22。
 - `starter` 全量测试：**131 passed**。
 - 干净重建：35 篇文档、186 个片段、`valid_sales_rows=18168`。
@@ -74,8 +66,7 @@
 
 ```text
 README.md                 本文件：范围、接口、修复摘要、额外工作
-README-WORK.md            面试题原始说明（保留，不改）
-DEBUG_LOG.md              第一阶段调试复盘（AI 用法留白）
+DEBUG_LOG.md              第一阶段调试复盘
 docs/API_CONTRACT.md      必须遵守的接口契约
 docs/DEBUG_shturl.md      原始排查底稿（保留供追溯）
 starter/                  服务代码、测试、重建命令
