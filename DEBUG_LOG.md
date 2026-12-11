@@ -194,7 +194,7 @@
 ### 5.1 金额为 0 的明细被当成有效销售行
 
 - **现象**：`amount` 写成 `0.00`、`¥0.00`、`0` 的明细被计进 `valid_sales_rows`、汇总的订单数与销量；只有这类明细的日期，按天指标给出"有订单、客单价 0.0"，而契约 §2/§3 要求 `aov` 为 `null`。
-- **复现方法（自己造材料，不用评测数据包）**：
+- **复现方法**：
   1. 造一份 `pos.db`，`sales` 表字段与类型照真实库（`qty`、`amount` 都是 TEXT，用整数会抛 `AttributeError`），只放 5 行：1 行正常销售 + 三种零金额写法各 1 行 + 1 行只落在第二天；
   2. 知识库随手指一份（检索不参与这题）；
   3. `DATA_DIR` / `KB_DIR` / `VAR_DIR` 指向临时目录，`sys.path.insert(starter)` 后 `Service()`，读 `health()`、`metrics_summary()`、`metrics_daily()`。
@@ -229,4 +229,3 @@
 ## AI 用法
 
 **[我与AI的全部交互过程](https://www.doubao.com/thread/x8ZSJ27Ype4GfeLLm)**。
-
